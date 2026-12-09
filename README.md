@@ -1,47 +1,197 @@
-# ps5-twitch
+# twitch-ng for PS5
 
-Stream a jailbroken PS5 straight to Twitch from the console, with no PSN
-account link and no capture card. The payload captures the screen with
-libSceAvcap2, encodes audio to AAC, and sends FLV over RTMPS to Twitch.
-Tested on firmware 13.60 only.
+Stream your jailbroken PS5 straight to Twitch, with no PSN account link, no
+capture card and no PC in the middle. A payload runs on the console, captures
+the screen and game audio, and sends them to Twitch over an encrypted
+connection. You control it from your phone's browser.
 
-## Layout
+> Not affiliated with Sony Interactive Entertainment or Twitch. "PlayStation"
+> and "PS5" are trademarks of Sony; "Twitch" is a trademark of Twitch
+> Interactive. Use at your own risk, and follow Twitch's Terms of Service and
+> Community Guidelines.
 
-| Folder | What it is |
+## Features
+
+- **1080p at 59.94 fps**, H.264 video at up to 6 Mbps plus AAC stereo audio
+  at 160 kbps, sent over RTMPS (encrypted) or plain RTMP.
+- **Control page on your phone**: Go live, stop, and watch health stats
+  (fps, bitrate, dropped frames, viewers).
+- **"Be right back" screen**: shows automatically when you leave the game
+  (Home screen, other apps) or when a game blocks capture, so viewers never see
+  your menus. There's also a manual button.
+- **Title and category**: set them from the page, or let the category follow
+  the game you're playing.
+- **Chat and moderation**: read and send chat; delete messages, time out, ban
+  and unban; chat settings, stream markers, raids and shoutouts.
+- **Your secrets stay on the console**: the stream key and Twitch login are
+  stored encrypted and tied to your PS5, so a copied file is useless elsewhere.
+- **Recovers on its own**: reconnects if the network drops, and the control
+  page comes back after rest mode.
+
+## Requirements
+
+- A jailbroken PS5 that can load ELF payloads (for example with an ELF loader,
+  Payload Manager, or an autoloader). Tested on firmware **13.60**; other
+  versions may work but are untested.
+- A Twitch account with **two-factor authentication** turned on (Twitch
+  requires it to create the app in step 3 below).
+- A phone or PC on the same home network as the PS5.
+- Enough upload speed: about 7 Mbps for the default 6 Mbps quality, or about
+  4 Mbps for the lowest (3 Mbps) setting.
+
+## Install
+
+1. Download `twitch-ng.elf` from the
+   [Releases](../../releases) page, or build it yourself (see
+   [Building from source](#building-from-source)). Use
+   `twitch-ng-nopreview.elf` if you'll open the control page by IP address,
+   which is the usual case (see [Preview](#preview)).
+2. Send it to the PS5 with your payload loader. It keeps running in the
+   background until you power off or reboot the console.
+3. To start it automatically after each jailbreak, add it to your
+   autoloader's list.
+
+When it starts, the PS5 shows a "Twitch control page" notification. Open
+`http://<your PS5's IP address>:8098` on your phone. Find the IP in
+**Settings → Network → Connection Status → View Connection Status**.
+
+## First-time setup
+
+Open the control page and go to the **Setup** tab.
+
+1. **Create a Twitch app** (one time, free). Open
+   [dev.twitch.tv/console/apps/create](https://dev.twitch.tv/console/apps/create)
+   and fill in:
+   - **Name:** anything unique, e.g. `yourname-ps5-stream`
+   - **OAuth Redirect URL:** `http://localhost`
+   - **Category:** Broadcaster Suite
+   - **Client Type:** Public
+
+   Click **Create**, open the app, and copy its **Client ID**.
+2. **Paste the Client ID** into the Setup tab and save.
+3. **Log in**: tap **Log in with Twitch**. The page shows a code; open
+   [twitch.tv/activate](https://www.twitch.tv/activate), enter the code, and
+   approve.
+4. **Save your stream key**: copy it from
+   **twitch.tv → Creator Dashboard → Settings → Stream** and paste it into
+   the Setup tab. It's stored encrypted on the PS5 and never shown again.
+
+Twitch asks you to approve these permissions, each used by one part of the
+page: `channel:manage:broadcast` (title, category, markers),
+`user:write:chat` (sending chat), `moderator:manage:chat_messages`,
+`moderator:manage:banned_users`, `moderator:manage:chat_settings`
+(moderation), `channel:manage:raids`, `moderator:manage:shoutouts` and
+`moderator:read:chatters` (raids, shoutouts, chatter list).
+
+To try it without going public, turn on **Test mode** in the Setup tab first.
+Twitch then treats the stream as a bandwidth test that viewers can't see.
+
+## Using it
+
+| Tab | What you can do |
 |---|---|
-| `twitch-ng/` | The daemon: streaming plus a control page on port 8098 (go live, "Be right back", title/category, chat, mod tools) |
-| `common/` | Shared code: capture, AAC, FLV, RTMP/RTMPS, TLS, Twitch API, vault, game and focus detection |
-| `tools/` | Page embedder, dependency script, "Be right back" clip generator, PC-side tests |
-| `assets/` | The "Be right back" clip |
-| `third_party/cjson/` | Vendored cJSON; the faac AAC encoder comes from `tools/fetch-deps.sh` |
+| **Stream** | Go live and stop; "Be right back" on/off; health stats; what's playing |
+| **Channel** | Stream title, category search, auto-category on/off, stream markers |
+| **Chat** | Live chat with badges. Tap a message to delete it, time the user out, or ban them |
+| **Mod** | Chat modes (slow, followers-only, subscribers-only, emote-only, unique messages), clear chat, raids, shoutouts, unban, who's in chat |
+| **Setup** | Twitch login, stream key, video bitrate, server, test mode, automatic "Be right back" |
 
-## Build
+Settings save as soon as you change them and are kept across restarts.
 
-Needs [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) (default `~/ps5-payload-sdk`, or set `PS5_PAYLOAD_SDK`), meson, ninja, git and python3.
+### Quality
+
+Choose the video bitrate in the Setup tab: **6 Mbps** (best, default),
+**4.5 Mbps**, or **3 Mbps** for a weak upload. Resolution is always
+1920×1080 at 59.94 fps.
+
+### Preview
+
+The standard build has a **Preview** card on the Stream tab that shows Twitch's
+own player, so you can see what viewers see. Twitch only allows its player on
+a page opened through a domain name over HTTPS, not a bare IP address. If you
+open the control page as `http://192.168.x.x:8098`, the preview shows an error,
+so use the **no-preview** build. If you put the page behind your own HTTPS
+reverse proxy on your home network, the standard build's preview works.
+
+## Security
+
+- **The control page has no password.** Anyone on your network can open it.
+  Keep port 8098 on your home network only: never forward it on your router
+  or expose it to the internet.
+- The stream key and Twitch tokens are encrypted on the console
+  (`/data/twitch-ng/vault.bin`) with a key derived from that console's ID.
+- Twitch login uses Twitch's device-code flow with a public client, so there's
+  no client secret to protect.
+- The connection to Twitch is verified against Twitch's certificate
+  authorities and hostnames.
+
+## Troubleshooting
+
+**The control page doesn't open.** Check that your phone is on the same
+network as the PS5, and that you used port 8098. If the PS5 was in rest mode,
+give it a few seconds after waking. If it still doesn't open, send the payload
+again.
+
+**"Be right back" stays on while I'm in the game.** Some games block screen
+capture (the same scenes where the PS5's own Share button blocks recording).
+The stream shows "Be right back" until capture is allowed again.
+
+**Sending a new build runs the old one.** Some loaders (Payload Manager) keep
+the first upload of a file name. Give each new build a different file name.
+
+**The category doesn't change with my game.** The daemon reads the game's name
+from the console and searches Twitch's categories for it. The Channel tab
+shows what happened (for example "no Twitch category found"). If there's no
+match, set the category by hand there.
+
+**The stream stutters or drops frames.** Lower the bitrate in the Setup tab,
+or use a wired connection. The Health card shows the upload rate and how many
+frames were dropped.
+
+**Logs.** The daemon writes `/data/twitch-ng/daemon.log` on the PS5, which you
+can read over your FTP server.
+
+## Building from source
+
+You need Linux (or WSL) with
+[ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) installed (default
+`~/ps5-payload-sdk`, or set `PS5_PAYLOAD_SDK`), plus `meson`, `ninja`, `git`
+and `python3`.
 
 ```sh
-tools/fetch-deps.sh                     # once: clones and builds faac (add --host for the PC tests)
+git clone <this repository> ps5-twitch && cd ps5-twitch
+tools/fetch-deps.sh                     # once: downloads and builds faac
 make -C twitch-ng BUILD=1               # -> twitch-ng/twitch-ng1.elf
-make -C twitch-ng PREVIEW=0 BUILD=1     # -> twitch-ng/twitch-ng-nopreview1.elf (no Twitch preview card)
+make -C twitch-ng PREVIEW=0 BUILD=1     # -> twitch-ng/twitch-ng-nopreview1.elf
 ```
 
-The preview card embeds Twitch's player, which only works when the control
-page is opened through a domain name over HTTPS, not a bare IP. Use the
-no-preview build if you open the page by IP.
+`BUILD` is added to the file name, so each build can get a new name for
+loaders that keep the first upload. `tools/fetch-deps.sh --host` also builds
+faac for your PC, which the tests in `tools/host_*.c` use.
 
-Payload Manager keeps the first upload of a name, so give every new build a new `BUILD` number.
+### Project layout
 
-## Use
+| Path | What it is |
+|---|---|
+| `twitch-ng/` | The daemon (`main.c`) and the control page (`web/index.html`, embedded at build time) |
+| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS, TLS, Twitch API, encrypted vault, game and focus detection, HTTP server |
+| `assets/` | The "Be right back" clip |
+| `tools/` | Dependency script, page embedder, clip generator, PC-side tests |
+| `third_party/cjson/` | cJSON (vendored); faac is fetched by `tools/fetch-deps.sh` |
 
-1. Load the `.elf` (ELF sender, Payload Manager, or an autoloader).
-2. Open `http://<PS5 IP>:8098` from a phone or PC on the same network.
-3. Setup tab: create a free Twitch app at dev.twitch.tv (the page explains
-   how), paste its Client ID, log in with the code shown, and save your
-   stream key. The key and login are stored encrypted on the console
-   (`/data/twitch-ng/vault.bin`), tied to that console.
-4. Stream tab: Go live.
+## License
 
-The control page has no password. Keep port 8098 on your home network only;
-never forward it to the internet.
+twitch-ng is free software under the **GNU General Public License v3.0 or
+later** (see [`LICENSE`](LICENSE)). It includes or builds on:
 
-See `CREDITS.md` for licenses.
+- [ps5-discord-ng](https://github.com/geodox/ps5-discord-ng) by geodox (MIT):
+  screen capture and game detection
+- [faac](https://github.com/FreewareAdvancedAudio/faac) (LGPL-2.1-or-later):
+  AAC encoder
+- [cJSON](https://github.com/DaveGamble/cJSON) (MIT)
+- [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) (GPLv3+):
+  toolchain and runtime
+
+See [`CREDITS.md`](CREDITS.md) for the details and what to include if you
+share builds. AAC and H.264 are patented formats; whether you need a patent
+license depends on where you live and what you do with it.

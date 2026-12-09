@@ -1,3 +1,6 @@
+/* TLS on the PS5's own LibreSSL (libSceLibreSsl3.sprx), loaded at runtime.
+ * The loading approach and some declarations follow geodox/ps5-discord-ng
+ * src/libressl_dyn.c (MIT, see common/LICENSE.ps5-discord-ng). */
 #include "tls.h"
 
 #include "ca_roots.h"

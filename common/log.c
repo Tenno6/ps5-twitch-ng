@@ -1,4 +1,6 @@
-/* slog() to stdout + a log file, and console notifications. */
+/* slog() to stdout + a log file, and console notifications. The notification
+ * request struct follows geodox/ps5-discord-ng (MIT, see
+ * common/LICENSE.ps5-discord-ng). */
 #include "stream_log.h"
 
 #include <pthread.h>

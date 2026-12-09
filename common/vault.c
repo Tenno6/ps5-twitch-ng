@@ -1,3 +1,6 @@
+/* Console-bound encrypted secrets. The console-ID key source (OpenPsId with a
+ * kern.hostuuid fallback) follows geodox/ps5-discord-ng src/vault.c (MIT, see
+ * common/LICENSE.ps5-discord-ng). */
 #include "vault.h"
 
 #include "tls.h"
