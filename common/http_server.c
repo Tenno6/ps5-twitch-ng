@@ -3,7 +3,9 @@
 #include "stream_log.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +13,7 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_HDR 16384
@@ -19,6 +22,7 @@
 
 static http_handler_fn g_fn;
 static int g_listen = -1;
+static int g_port;
 static volatile int g_active;
 static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 
@@ -178,53 +182,113 @@ done:
   return NULL;
 }
 
+static int open_listen(int port) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int one = 1;
+  setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  struct sockaddr_in sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sin_family = AF_INET;
+  sa.sin_port = htons((uint16_t)port);
+  sa.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (bind(fd, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(fd, 16) < 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+static int64_t now_ms(clockid_t c) {
+  struct timespec ts;
+  clock_gettime(c, &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Rest mode takes the network down and leaves sockets opened before it dead,
+ * so the page would never come back. Close the port and open it again, once a
+ * second until it works. */
+static void reopen_listen(const char *why) {
+  slog("[http] port %d stopped working (%s), reopening\n", g_port, why);
+  if (g_listen >= 0) close(g_listen);
+  g_listen = -1;
+  while ((g_listen = open_listen(g_port)) < 0) sleep(1);
+  slog("[http] control page back on port %d\n", g_port);
+}
+
+static void handle_conn(int fd) {
+  pthread_mutex_lock(&g_mtx);
+  int busy = g_active >= MAX_ACTIVE;
+  if (!busy) g_active++;
+  pthread_mutex_unlock(&g_mtx);
+  if (busy) {
+    static const char r[] = "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    send_all(fd, r, sizeof r - 1);
+    close(fd);
+    return;
+  }
+  pthread_t t;
+  pthread_attr_t at;
+  pthread_attr_init(&at);
+  pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+  pthread_attr_setstacksize(&at, 512 * 1024);
+  if (pthread_create(&t, &at, conn_thread, (void *)(intptr_t)fd) != 0) {
+    close(fd);
+    pthread_mutex_lock(&g_mtx);
+    g_active--;
+    pthread_mutex_unlock(&g_mtx);
+  }
+  pthread_attr_destroy(&at);
+}
+
 static void *accept_thread(void *arg) {
   (void)arg;
+  int64_t last_wall = now_ms(CLOCK_REALTIME), last_mono = now_ms(CLOCK_MONOTONIC);
+  int fails = 0;
   while (1) {
+    /* Wake at least once a second, so a freeze (rest mode) is noticed even
+     * if the dead socket never reports anything. */
+    struct pollfd p = {.fd = g_listen, .events = POLLIN};
+    int pr = poll(&p, 1, 1000);
+    int64_t wall = now_ms(CLOCK_REALTIME), mono = now_ms(CLOCK_MONOTONIC);
+    int64_t gap = wall - last_wall > mono - last_mono ? wall - last_wall : mono - last_mono;
+    last_wall = wall;
+    last_mono = mono;
+    if (gap > 10000) {
+      reopen_listen("woke after a pause, probably rest mode");
+      fails = 0;
+      continue;
+    }
+    if (pr < 0) {
+      if (errno != EINTR && ++fails >= 10) { reopen_listen("poll failed"); fails = 0; }
+      continue;
+    }
+    if (pr == 0) continue;
+    if (p.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      reopen_listen("socket error");
+      fails = 0;
+      continue;
+    }
     int fd = accept(g_listen, NULL, NULL);
     if (fd < 0) {
-      usleep(100 * 1000);
+      /* Per-connection hiccups are normal; a run of failures is not. */
+      if (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED) continue;
+      if (++fails >= 10) { reopen_listen("accept failed"); fails = 0; }
+      else usleep(100 * 1000);
       continue;
     }
-    pthread_mutex_lock(&g_mtx);
-    int busy = g_active >= MAX_ACTIVE;
-    if (!busy) g_active++;
-    pthread_mutex_unlock(&g_mtx);
-    if (busy) {
-      static const char r[] = "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      send_all(fd, r, sizeof r - 1);
-      close(fd);
-      continue;
-    }
-    pthread_t t;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&at, 512 * 1024);
-    if (pthread_create(&t, &at, conn_thread, (void *)(intptr_t)fd) != 0) {
-      close(fd);
-      pthread_mutex_lock(&g_mtx);
-      g_active--;
-      pthread_mutex_unlock(&g_mtx);
-    }
-    pthread_attr_destroy(&at);
+    fails = 0;
+    handle_conn(fd);
   }
   return NULL;
 }
 
 int http_server_start(int port, http_handler_fn fn) {
   g_fn = fn;
-  g_listen = socket(AF_INET, SOCK_STREAM, 0);
-  int one = 1;
-  setsockopt(g_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-  struct sockaddr_in sa;
-  memset(&sa, 0, sizeof sa);
-  sa.sin_family = AF_INET;
-  sa.sin_port = htons((uint16_t)port);
-  sa.sin_addr.s_addr = htonl(INADDR_ANY);
-  if (bind(g_listen, (struct sockaddr *)&sa, sizeof sa) < 0 || listen(g_listen, 16) < 0) {
+  g_port = port;
+  g_listen = open_listen(port);
+  if (g_listen < 0) {
     slog("[http] cannot listen on port %d\n", port);
-    close(g_listen);
     return -1;
   }
   pthread_t t;
