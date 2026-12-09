@@ -1,0 +1,547 @@
+/* twitch-ng: PS5 Twitch streaming daemon (phase 7).
+ *
+ * Load once after the jailbreak; it keeps running and serves a control page
+ * on http://<ps5>:8098 (home network only):
+ *   - start / stop the stream, see its health
+ *   - stream key, quality, ingest (secrets kept in the encrypted vault)
+ *   - Twitch login (device code), title + category, auto category from the
+ *     running game, chat (read in the browser; send through the PS5) and
+ *     moderation tools.
+ * Files: /data/twitch-ng/settings.json, vault.bin, daemon.log.
+ */
+
+#include "cJSON.h"
+#include "game_detect.h"
+#include "http_server.h"
+#include "https.h"
+#include "stream_log.h"
+#include "streamer.h"
+#include "twitch_api.h"
+#include "web_index.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef DIR
+#define DIR "/data/twitch-ng"
+#endif
+#define SETTINGS DIR "/settings.json"
+#define OLD_CONFIG DIR "/config.ini"
+#define PORT 8098
+#ifdef NO_PREVIEW
+#define VERSION "4-nopreview"
+#else
+#define VERSION "4"
+#endif
+
+/* ---------------- settings ---------------- */
+
+static pthread_mutex_t g_smtx = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+  char ingest[256];
+  long bitrate_kbps;
+  int auto_category;
+  int test_mode; /* Twitch bandwidth test: nothing shows on the channel */
+  int auto_brb;  /* "Be right back" whenever the game isn't in front */
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1};
+
+static void settings_save_locked(void) {
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddStringToObject(j, "ingest", g_set.ingest);
+  cJSON_AddNumberToObject(j, "bitrate_kbps", (double)g_set.bitrate_kbps);
+  cJSON_AddBoolToObject(j, "auto_category", g_set.auto_category);
+  cJSON_AddBoolToObject(j, "test_mode", g_set.test_mode);
+  cJSON_AddBoolToObject(j, "auto_brb", g_set.auto_brb);
+  char *s = cJSON_Print(j);
+  FILE *f = fopen(SETTINGS ".tmp", "w");
+  if (f && s) {
+    fputs(s, f);
+    fclose(f);
+    rename(SETTINGS ".tmp", SETTINGS);
+  } else if (f) {
+    fclose(f);
+  }
+  free(s);
+  cJSON_Delete(j);
+}
+
+static void settings_load(void) {
+  FILE *f = fopen(SETTINGS, "r");
+  if (!f) return;
+  char buf[4096];
+  size_t n = fread(buf, 1, sizeof buf - 1, f);
+  fclose(f);
+  buf[n] = 0;
+  cJSON *j = cJSON_Parse(buf);
+  if (!j) return;
+  cJSON *x;
+  if (cJSON_IsString(x = cJSON_GetObjectItem(j, "ingest"))) snprintf(g_set.ingest, sizeof g_set.ingest, "%s", x->valuestring);
+  if (cJSON_IsNumber(x = cJSON_GetObjectItem(j, "bitrate_kbps"))) g_set.bitrate_kbps = (long)x->valuedouble;
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "auto_category"))) g_set.auto_category = cJSON_IsTrue(x);
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "test_mode"))) g_set.test_mode = cJSON_IsTrue(x);
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "auto_brb"))) g_set.auto_brb = cJSON_IsTrue(x);
+  cJSON_Delete(j);
+}
+
+/* One-time import of the stream key from the phase 4-6 config.ini, then
+ * strip the key from that file. */
+static void import_old_key(void) {
+  FILE *f = fopen(OLD_CONFIG, "r");
+  if (!f) return;
+  char line[512], key[160] = "";
+  while (fgets(line, sizeof line, f)) {
+    if (!strncmp(line, "key=", 4)) {
+      snprintf(key, sizeof key, "%s", line + 4);
+      key[strcspn(key, "\r\n?")] = 0;
+    }
+  }
+  fclose(f);
+  memset(line, 0, sizeof line);
+  vault_t *v = twitch_vault_lock();
+  int imported = 0;
+  if (!v->stream_key[0] && key[0] && strcmp(key, "ps5")) {
+    snprintf(v->stream_key, sizeof v->stream_key, "%s", key);
+    imported = 1;
+  }
+  twitch_vault_unlock(imported);
+  memset(key, 0, sizeof key);
+  if (imported) slog("[setup] stream key moved from config.ini into the encrypted vault\n");
+  unlink(OLD_CONFIG);
+}
+
+/* ---------------- game watcher / auto category ---------------- */
+
+static pthread_mutex_t g_gmtx = PTHREAD_MUTEX_INITIALIZER;
+static char g_game_tid[16], g_game_name[256], g_cat_status[256] = "";
+
+static int find_category(const char *name, char *id, size_t icap, char *cname, size_t ccap) {
+  char enc[600], path[700], *resp = NULL;
+  url_encode(name, enc, sizeof enc);
+  snprintf(path, sizeof path, "/games?name=%s", enc);
+  int st = twitch_helix("GET", path, NULL, &resp);
+  int found = 0;
+  for (int pass = 0; pass < 2 && !found; pass++) {
+    if (pass == 1) {
+      free(resp);
+      resp = NULL;
+      snprintf(path, sizeof path, "/search/categories?first=1&query=%s", enc);
+      st = twitch_helix("GET", path, NULL, &resp);
+    }
+    if (st == 200 && resp) {
+      cJSON *j = cJSON_Parse(resp);
+      cJSON *d = j ? cJSON_GetArrayItem(cJSON_GetObjectItem(j, "data"), 0) : NULL;
+      cJSON *i = d ? cJSON_GetObjectItem(d, "id") : NULL, *n = d ? cJSON_GetObjectItem(d, "name") : NULL;
+      if (cJSON_IsString(i) && cJSON_IsString(n)) {
+        snprintf(id, icap, "%s", i->valuestring);
+        snprintf(cname, ccap, "%s", n->valuestring);
+        found = 1;
+      }
+      cJSON_Delete(j);
+    }
+  }
+  free(resp);
+  return found ? 0 : -1;
+}
+
+static void set_category_for(const char *game) {
+  char id[32], cname[256], uid[32], path[128], body[96], *resp = NULL;
+  if (find_category(game, id, sizeof id, cname, sizeof cname) != 0) {
+    pthread_mutex_lock(&g_gmtx);
+    snprintf(g_cat_status, sizeof g_cat_status, "no Twitch category found for \"%s\"", game);
+    pthread_mutex_unlock(&g_gmtx);
+    slog("[category] none found for %s\n", game);
+    return;
+  }
+  vault_t *v = twitch_vault_lock();
+  snprintf(uid, sizeof uid, "%s", v->user_id);
+  twitch_vault_unlock(0);
+  snprintf(path, sizeof path, "/channels?broadcaster_id=%s", uid);
+  snprintf(body, sizeof body, "{\"game_id\":\"%s\"}", id);
+  int st = twitch_helix("PATCH", path, body, &resp);
+  free(resp);
+  pthread_mutex_lock(&g_gmtx);
+  if (st == 204) snprintf(g_cat_status, sizeof g_cat_status, "category set to %s", cname);
+  else snprintf(g_cat_status, sizeof g_cat_status, "could not set category (%d)", st);
+  pthread_mutex_unlock(&g_gmtx);
+  slog("[category] %s -> %s (%d)\n", game, cname, st);
+}
+
+static void *watcher(void *arg) {
+  (void)arg;
+  char tid[16], name[256], last_set[256] = "";
+  long next_keepalive = 0;
+  while (1) {
+    int found = game_detect(tid, sizeof tid, name, sizeof name);
+    pthread_mutex_lock(&g_gmtx);
+    int changed = found && strcmp(name, g_game_name) != 0;
+    snprintf(g_game_tid, sizeof g_game_tid, "%s", found ? tid : "");
+    if (found) snprintf(g_game_name, sizeof g_game_name, "%s", name);
+    else g_game_name[0] = 0;
+    pthread_mutex_unlock(&g_gmtx);
+    if (changed) slog("[game] now playing %s (%s)\n", name, tid);
+
+    pthread_mutex_lock(&g_smtx);
+    int autocat = g_set.auto_category;
+    pthread_mutex_unlock(&g_smtx);
+    if (found && autocat && twitch_logged_in() && strcmp(name, last_set) != 0) {
+      set_category_for(name);
+      snprintf(last_set, sizeof last_set, "%s", name);
+    }
+
+    if (time(NULL) >= next_keepalive) { /* Twitch requires hourly validation */
+      twitch_keepalive();
+      next_keepalive = time(NULL) + 3600;
+    }
+    sleep(5);
+  }
+  return NULL;
+}
+
+/* ---------------- HTTP API ---------------- */
+
+static char *json_status(void) {
+  streamer_status_t s;
+  streamer_status(&s);
+  cJSON *j = cJSON_CreateObject();
+  cJSON *st = cJSON_AddObjectToObject(j, "stream");
+  cJSON_AddBoolToObject(st, "running", s.running);
+  cJSON_AddBoolToObject(st, "connected", s.connected);
+  cJSON_AddBoolToObject(st, "tls", s.tls);
+  cJSON_AddBoolToObject(st, "paused", s.paused);
+  cJSON_AddBoolToObject(st, "brb_manual", s.brb_manual);
+  cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
+  cJSON_AddNumberToObject(st, "uptime_s", (double)s.uptime_s);
+  cJSON_AddNumberToObject(st, "fps", s.fps);
+  cJSON_AddNumberToObject(st, "kbps", s.kbps);
+  cJSON_AddNumberToObject(st, "reconnects", (double)s.reconnects);
+  cJSON_AddNumberToObject(st, "video_dropped", (double)s.video_dropped);
+  cJSON_AddNumberToObject(st, "queue_ms", (double)s.queue_ms);
+  cJSON_AddNumberToObject(st, "pauses", (double)s.pauses);
+  cJSON_AddNumberToObject(st, "audio_errors", (double)s.audio_errors);
+  cJSON_AddStringToObject(st, "last_error", s.last_error);
+
+  pthread_mutex_lock(&g_gmtx);
+  cJSON *g = cJSON_AddObjectToObject(j, "game");
+  cJSON_AddStringToObject(g, "title_id", g_game_tid);
+  cJSON_AddStringToObject(g, "name", g_game_name);
+  cJSON_AddStringToObject(g, "category_status", g_cat_status);
+  pthread_mutex_unlock(&g_gmtx);
+
+  vault_t *v = twitch_vault_lock();
+  cJSON *t = cJSON_AddObjectToObject(j, "twitch");
+  cJSON_AddBoolToObject(t, "key_set", v->stream_key[0] != 0);
+  cJSON_AddBoolToObject(t, "client_id_set", v->client_id[0] != 0);
+  cJSON_AddBoolToObject(t, "logged_in", v->refresh_token[0] && v->user_id[0]);
+  cJSON_AddStringToObject(t, "login", v->login);
+  cJSON_AddStringToObject(t, "display_name", v->display_name);
+  cJSON_AddStringToObject(t, "user_id", v->user_id);
+  twitch_vault_unlock(0);
+
+  pthread_mutex_lock(&g_smtx);
+  cJSON *se = cJSON_AddObjectToObject(j, "settings");
+  cJSON_AddStringToObject(se, "ingest", g_set.ingest);
+  cJSON_AddNumberToObject(se, "bitrate_kbps", (double)g_set.bitrate_kbps);
+  cJSON_AddBoolToObject(se, "auto_category", g_set.auto_category);
+  cJSON_AddBoolToObject(se, "test_mode", g_set.test_mode);
+  cJSON_AddBoolToObject(se, "auto_brb", g_set.auto_brb);
+  pthread_mutex_unlock(&g_smtx);
+  cJSON_AddStringToObject(j, "version", VERSION);
+  char *out = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  return out;
+}
+
+static char *msg_json(int ok, const char *msg) {
+  cJSON *j = cJSON_CreateObject();
+  cJSON_AddBoolToObject(j, "ok", ok);
+  cJSON_AddStringToObject(j, "message", msg ? msg : "");
+  char *s = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  return s;
+}
+
+/* Pass a Helix response through: 2xx with body -> body; 204 -> {"ok":true}. */
+static void reply_helix(http_resp_t *r, int st, char *resp) {
+  if (st == 204 || (st >= 200 && st < 300 && (!resp || !resp[0]))) {
+    free(resp);
+    http_reply_json(r, 200, msg_json(1, "done"));
+  } else if (st >= 200 && st < 300) {
+    http_reply_json(r, 200, resp);
+  } else {
+    char m[300];
+    cJSON *j = resp ? cJSON_Parse(resp) : NULL;
+    cJSON *msg = j ? cJSON_GetObjectItem(j, "message") : NULL;
+    snprintf(m, sizeof m, "Twitch said %d%s%s", st, cJSON_IsString(msg) ? ": " : "",
+             cJSON_IsString(msg) ? msg->valuestring : "");
+    cJSON_Delete(j);
+    free(resp);
+    http_reply_json(r, st == 401 ? 401 : 502, msg_json(0, st == 401 ? "log in to Twitch first" : m));
+  }
+}
+
+static int uid(char *out, size_t cap) {
+  vault_t *v = twitch_vault_lock();
+  snprintf(out, cap, "%s", v->user_id);
+  twitch_vault_unlock(0);
+  return out[0] ? 0 : -1;
+}
+
+/* Look up a user id from a login name. */
+static int user_id_for(const char *login, char *out, size_t cap) {
+  char enc[200], path[260], *resp = NULL;
+  url_encode(login, enc, sizeof enc);
+  snprintf(path, sizeof path, "/users?login=%s", enc);
+  int st = twitch_helix("GET", path, NULL, &resp);
+  int ok = -1;
+  if (st == 200 && resp) {
+    cJSON *j = cJSON_Parse(resp);
+    cJSON *d = j ? cJSON_GetArrayItem(cJSON_GetObjectItem(j, "data"), 0) : NULL;
+    cJSON *i = d ? cJSON_GetObjectItem(d, "id") : NULL;
+    if (cJSON_IsString(i)) {
+      snprintf(out, cap, "%s", i->valuestring);
+      ok = 0;
+    }
+    cJSON_Delete(j);
+  }
+  free(resp);
+  return ok;
+}
+
+static const char *jget(cJSON *j, const char *k) {
+  cJSON *x = cJSON_GetObjectItem(j, k);
+  return cJSON_IsString(x) ? x->valuestring : NULL;
+}
+
+static void *quit_later(void *arg) {
+  (void)arg;
+  sleep(1); /* let the reply go out */
+  log_close();
+  exit(0);
+  return NULL;
+}
+
+static void handle(const http_req_t *q, http_resp_t *r) {
+  int post = !strcmp(q->method, "POST");
+  cJSON *body = post && q->body_len ? cJSON_Parse(q->body) : NULL;
+  char me[32], path[700], *resp = NULL;
+
+  if (!strcmp(q->path, "/") || !strcmp(q->path, "/index.html")) {
+    http_reply(r, 200, "text/html; charset=utf-8", WEB_INDEX_HTML);
+  } else if (!strcmp(q->path, "/api/status")) {
+    http_reply_json(r, 200, json_status());
+
+  } else if (post && !strcmp(q->path, "/api/stream/start")) {
+    streamer_cfg_t c;
+    memset(&c, 0, sizeof c);
+    pthread_mutex_lock(&g_smtx);
+    snprintf(c.url, sizeof c.url, "%s", g_set.ingest);
+    c.bitrate_kbps = g_set.bitrate_kbps;
+    int test = g_set.test_mode;
+    pthread_mutex_unlock(&g_smtx);
+    vault_t *v = twitch_vault_lock();
+    snprintf(c.key, sizeof c.key, "%s%s", v->stream_key, test ? "?bandwidthtest=true" : "");
+    int have = v->stream_key[0] != 0;
+    twitch_vault_unlock(0);
+    if (!have) http_reply_json(r, 400, msg_json(0, "save your stream key first"));
+    else if (streamer_start(&c) != 0) http_reply_json(r, 409, msg_json(0, "already streaming"));
+    else {
+      notify(test ? "Twitch test stream started" : "Streaming to Twitch");
+      http_reply_json(r, 200, msg_json(1, test ? "test stream starting" : "going live"));
+    }
+    memset(&c, 0, sizeof c);
+  } else if (post && !strcmp(q->path, "/api/stream/stop")) {
+    streamer_stop("stopped from the control page");
+    notify("Stream stopped");
+    http_reply_json(r, 200, msg_json(1, "stopped"));
+
+  } else if (post && !strcmp(q->path, "/api/quit")) {
+    /* For updates: stop any stream and exit so a new build can take the port. */
+    streamer_stop("daemon exiting");
+    http_reply_json(r, 200, msg_json(1, "exiting"));
+    slog("[http] quit requested from %s\n", q->remote);
+    pthread_t t;
+    pthread_create(&t, NULL, quit_later, NULL);
+  } else if (post && !strcmp(q->path, "/api/brb")) {
+    cJSON *on = body ? cJSON_GetObjectItem(body, "on") : NULL;
+    int v = cJSON_IsTrue(on);
+    streamer_set_brb(v);
+    http_reply_json(r, 200, msg_json(1, v ? "Be right back is on" : "Back to the game"));
+  } else if (post && !strcmp(q->path, "/api/settings")) {
+    if (!body) { http_reply_json(r, 400, msg_json(0, "bad request")); goto out; }
+    cJSON *x;
+    pthread_mutex_lock(&g_smtx);
+    if (cJSON_IsNumber(x = cJSON_GetObjectItem(body, "bitrate_kbps")) && x->valuedouble >= 1000 && x->valuedouble <= 8000)
+      g_set.bitrate_kbps = (long)x->valuedouble;
+    if (cJSON_IsString(x = cJSON_GetObjectItem(body, "ingest")) &&
+        (!strncmp(x->valuestring, "rtmp://", 7) || !strncmp(x->valuestring, "rtmps://", 8)))
+      snprintf(g_set.ingest, sizeof g_set.ingest, "%s", x->valuestring);
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "auto_category"))) g_set.auto_category = cJSON_IsTrue(x);
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "test_mode"))) g_set.test_mode = cJSON_IsTrue(x);
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "auto_brb"))) g_set.auto_brb = cJSON_IsTrue(x);
+    streamer_set_auto_brb(g_set.auto_brb);
+    settings_save_locked();
+    pthread_mutex_unlock(&g_smtx);
+    http_reply_json(r, 200, msg_json(1, "saved (quality changes apply to the next stream)"));
+  } else if (post && !strcmp(q->path, "/api/streamkey")) {
+    const char *k = body ? jget(body, "key") : NULL;
+    if (!k || strlen(k) < 10 || strlen(k) > 120 || strchr(k, ' ')) {
+      http_reply_json(r, 400, msg_json(0, "that doesn't look like a stream key"));
+    } else {
+      vault_t *v = twitch_vault_lock();
+      snprintf(v->stream_key, sizeof v->stream_key, "%s", k);
+      twitch_vault_unlock(1);
+      http_reply_json(r, 200, msg_json(1, "stream key saved (encrypted)"));
+    }
+  } else if (post && !strcmp(q->path, "/api/twitch/client")) {
+    const char *c = body ? jget(body, "client_id") : NULL;
+    if (!c || strlen(c) < 10 || strlen(c) > 60) {
+      http_reply_json(r, 400, msg_json(0, "that doesn't look like a client ID"));
+    } else {
+      vault_t *v = twitch_vault_lock();
+      snprintf(v->client_id, sizeof v->client_id, "%s", c);
+      twitch_vault_unlock(1);
+      http_reply_json(r, 200, msg_json(1, "client ID saved"));
+    }
+  } else if (!strcmp(q->path, "/api/twitch/login")) {
+    char state[160], code[32], uri[160], m[200] = "";
+    if (post && twitch_login_start(code, sizeof code, uri, sizeof uri, m, sizeof m) != 0) {
+      http_reply_json(r, 400, msg_json(0, m));
+      goto out;
+    }
+    twitch_login_state(state, sizeof state, code, sizeof code, uri, sizeof uri);
+    cJSON *j = cJSON_CreateObject();
+    cJSON_AddStringToObject(j, "state", state);
+    cJSON_AddStringToObject(j, "user_code", code);
+    cJSON_AddStringToObject(j, "verification_uri", uri);
+    http_reply_json(r, 200, cJSON_PrintUnformatted(j));
+    cJSON_Delete(j);
+  } else if (post && !strcmp(q->path, "/api/twitch/logout")) {
+    twitch_logout();
+    http_reply_json(r, 200, msg_json(1, "logged out"));
+
+  } else if (!strncmp(q->path, "/api/", 5) && uid(me, sizeof me) != 0) {
+    http_reply_json(r, 401, msg_json(0, "log in to Twitch first"));
+
+  } else if (!strcmp(q->path, "/api/channel")) {
+    snprintf(path, sizeof path, "/channels?broadcaster_id=%s", me);
+    if (post) {
+      cJSON *b = cJSON_CreateObject();
+      const char *t = body ? jget(body, "title") : NULL, *g = body ? jget(body, "game_id") : NULL;
+      if (t) cJSON_AddStringToObject(b, "title", t);
+      if (g) cJSON_AddStringToObject(b, "game_id", g);
+      char *s = cJSON_PrintUnformatted(b);
+      cJSON_Delete(b);
+      int st = twitch_helix("PATCH", path, s, &resp);
+      free(s);
+      reply_helix(r, st, resp);
+    } else {
+      reply_helix(r, twitch_helix("GET", path, NULL, &resp), resp);
+    }
+  } else if (!strcmp(q->path, "/api/categories")) {
+    char qq[200], enc[600];
+    http_query(q, "q", qq, sizeof qq);
+    url_encode(qq, enc, sizeof enc);
+    snprintf(path, sizeof path, "/search/categories?first=8&query=%s", enc);
+    reply_helix(r, twitch_helix("GET", path, NULL, &resp), resp);
+  } else if (!strcmp(q->path, "/api/live")) {
+    snprintf(path, sizeof path, "/streams?user_id=%s", me);
+    reply_helix(r, twitch_helix("GET", path, NULL, &resp), resp);
+  } else if (post && !strcmp(q->path, "/api/chat/send")) {
+    const char *m = body ? jget(body, "message") : NULL;
+    if (!m || !m[0]) { http_reply_json(r, 400, msg_json(0, "empty message")); goto out; }
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "broadcaster_id", me);
+    cJSON_AddStringToObject(b, "sender_id", me);
+    cJSON_AddStringToObject(b, "message", m);
+    char *s = cJSON_PrintUnformatted(b);
+    cJSON_Delete(b);
+    reply_helix(r, twitch_helix("POST", "/chat/messages", s, &resp), resp);
+    free(s);
+  } else if (!strcmp(q->path, "/api/chat/settings")) {
+    snprintf(path, sizeof path, "/chat/settings?broadcaster_id=%s&moderator_id=%s", me, me);
+    if (post && body) {
+      char *s = cJSON_PrintUnformatted(body);
+      reply_helix(r, twitch_helix("PATCH", path, s, &resp), resp);
+      free(s);
+    } else {
+      reply_helix(r, twitch_helix("GET", path, NULL, &resp), resp);
+    }
+  } else if (post && !strcmp(q->path, "/api/mod/delete")) {
+    const char *mid = body ? jget(body, "message_id") : NULL;
+    if (mid) snprintf(path, sizeof path, "/moderation/chat?broadcaster_id=%s&moderator_id=%s&message_id=%s", me, me, mid);
+    else snprintf(path, sizeof path, "/moderation/chat?broadcaster_id=%s&moderator_id=%s", me, me);
+    reply_helix(r, twitch_helix("DELETE", path, NULL, &resp), resp);
+  } else if (post && !strcmp(q->path, "/api/mod/ban")) {
+    const char *u = body ? jget(body, "user_id") : NULL, *why = body ? jget(body, "reason") : NULL;
+    cJSON *dur = body ? cJSON_GetObjectItem(body, "duration") : NULL;
+    if (!u) { http_reply_json(r, 400, msg_json(0, "user_id missing")); goto out; }
+    cJSON *b = cJSON_CreateObject(), *d = cJSON_AddObjectToObject(b, "data");
+    cJSON_AddStringToObject(d, "user_id", u);
+    if (cJSON_IsNumber(dur) && dur->valuedouble > 0) cJSON_AddNumberToObject(d, "duration", dur->valuedouble);
+    if (why) cJSON_AddStringToObject(d, "reason", why);
+    char *s = cJSON_PrintUnformatted(b);
+    cJSON_Delete(b);
+    snprintf(path, sizeof path, "/moderation/bans?broadcaster_id=%s&moderator_id=%s", me, me);
+    reply_helix(r, twitch_helix("POST", path, s, &resp), resp);
+    free(s);
+  } else if (post && !strcmp(q->path, "/api/mod/unban")) {
+    const char *u = body ? jget(body, "user_id") : NULL, *login = body ? jget(body, "login") : NULL;
+    char id[32] = "";
+    if (u) snprintf(id, sizeof id, "%s", u);
+    else if (login) user_id_for(login, id, sizeof id);
+    if (!id[0]) { http_reply_json(r, 400, msg_json(0, "user not found")); goto out; }
+    snprintf(path, sizeof path, "/moderation/bans?broadcaster_id=%s&moderator_id=%s&user_id=%s", me, me, id);
+    reply_helix(r, twitch_helix("DELETE", path, NULL, &resp), resp);
+  } else if (post && !strcmp(q->path, "/api/marker")) {
+    const char *d = body ? jget(body, "description") : NULL;
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "user_id", me);
+    if (d && d[0]) cJSON_AddStringToObject(b, "description", d);
+    char *s = cJSON_PrintUnformatted(b);
+    cJSON_Delete(b);
+    reply_helix(r, twitch_helix("POST", "/streams/markers", s, &resp), resp);
+    free(s);
+  } else if (post && (!strcmp(q->path, "/api/raid") || !strcmp(q->path, "/api/shoutout"))) {
+    const char *login = body ? jget(body, "login") : NULL;
+    char to[32];
+    if (!login || user_id_for(login, to, sizeof to) != 0) {
+      http_reply_json(r, 400, msg_json(0, "channel not found"));
+      goto out;
+    }
+    if (!strcmp(q->path, "/api/raid"))
+      snprintf(path, sizeof path, "/raids?from_broadcaster_id=%s&to_broadcaster_id=%s", me, to);
+    else
+      snprintf(path, sizeof path, "/chat/shoutouts?from_broadcaster_id=%s&to_broadcaster_id=%s&moderator_id=%s", me, to, me);
+    reply_helix(r, twitch_helix("POST", path, NULL, &resp), resp);
+  } else if (!strcmp(q->path, "/api/chatters")) {
+    snprintf(path, sizeof path, "/chat/chatters?first=100&broadcaster_id=%s&moderator_id=%s", me, me);
+    reply_helix(r, twitch_helix("GET", path, NULL, &resp), resp);
+  }
+out:
+  cJSON_Delete(body);
+}
+
+int main(void) {
+  mkdir(DIR, 0755);
+  log_open(DIR "/daemon.log");
+  slog("twitch-ng v%s starting\n", VERSION);
+  twitch_init();
+  settings_load();
+  streamer_set_auto_brb(g_set.auto_brb);
+  import_old_key();
+  if (http_server_start(PORT, handle) != 0) {
+    notify("twitch-ng: port %d busy (already running?)", PORT);
+    log_close();
+    return 1;
+  }
+  pthread_t w;
+  pthread_create(&w, NULL, watcher, NULL);
+  notify("Twitch control page: http://<PS5 IP>:%d", PORT);
+  while (1) sleep(60);
+  return 0;
+}

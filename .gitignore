@@ -1,0 +1,26 @@
+# build outputs
+*.elf
+*.o
+twitch-ng/web_index.h
+twitch-ng/gen/
+
+# test recordings and dumps (large; stay local)
+*.mp4
+*.flv
+*.ts
+capture-dump/*.h264
+capture-dump/*.pcm
+
+# third-party: fetched and built by tools/fetch-deps.sh
+third_party/fdk-aac/
+third_party/ps5-discord-ng/
+third_party/build-fdk/
+third_party/build-fdk-host/
+third_party/prefix/
+third_party/prefix-host/
+
+# secrets never belong here
+*.key
+stream_key*
+config.ini
+vault.bin

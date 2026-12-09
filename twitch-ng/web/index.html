@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e0e12">
+<title>PS5 Twitch</title>
+<style>
+:root{--bg:#0e0e12;--card:#18181f;--line:#2a2a35;--text:#efeff4;--dim:#9a9aa8;--acc:#9147ff;--ok:#2fbf71;--warn:#f0b429;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 14px 0}
+.top{display:flex;align-items:center;gap:10px}
+.top h1{font-size:17px;margin:0;flex:1}
+.pill{font-size:12px;font-weight:600;padding:3px 9px;border-radius:99px;background:var(--line);color:var(--dim)}
+.pill.live{background:var(--bad);color:#fff}.pill.paused{background:var(--warn);color:#111}.pill.test{background:var(--acc);color:#fff}
+nav{display:flex;gap:2px;margin-top:8px;overflow-x:auto}
+nav button{flex:1;background:none;border:0;color:var(--dim);padding:9px 6px;font:inherit;font-weight:600;border-bottom:2px solid transparent;cursor:pointer}
+nav button.on{color:var(--text);border-color:var(--acc)}
+main{padding:12px 14px;max-width:720px;margin:0 auto}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.card h2{font-size:14px;margin:0 0 10px;color:var(--dim);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:var(--bg);border-radius:8px;padding:8px}.stat b{display:block;font-size:18px}.stat span{font-size:12px;color:var(--dim)}
+button.b{background:var(--line);color:var(--text);border:0;border-radius:8px;padding:10px 14px;font:inherit;font-weight:600;cursor:pointer}
+button.b:disabled{opacity:.5}
+button.pri{background:var(--acc)}button.red{background:var(--bad)}button.big{width:100%;padding:14px;font-size:16px}
+input,select,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit}
+label{display:block;font-size:13px;color:var(--dim);margin:10px 0 4px}
+.muted{color:var(--dim);font-size:13px}
+.toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0}
+.toggle input{width:auto;transform:scale(1.3)}
+.code{font:700 28px/1.2 ui-monospace,monospace;letter-spacing:.15em;text-align:center;padding:10px;background:var(--bg);border-radius:8px;margin:8px 0}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#000c;border:1px solid var(--line);padding:10px 14px;border-radius:10px;display:none;max-width:90%;z-index:9}
+/*PV*/
+/* preview */
+.pvhead{display:flex;align-items:center;justify-content:space-between;cursor:pointer;user-select:none}
+.pvhead h2{margin:0}.pvhead .chev{color:var(--dim);transition:transform .2s}.pv.open .chev{transform:rotate(90deg)}
+.pvbody{display:none;margin-top:10px}.pv.open .pvbody{display:block}
+.pvframe{width:100%;aspect-ratio:16/9;border:0;border-radius:8px;background:#000;display:block}
+/*/PV*/
+/* chat: fills the screen under the header; list scrolls, input stays put */
+body.chatmode main{padding:0;max-width:none}
+#chat.on{display:flex;flex-direction:column;height:calc(100dvh - var(--hdr,96px))}
+#chatlog{flex:1;overflow-y:auto;padding:6px 10px 8px;font-size:14px;line-height:1.35;overscroll-behavior:contain}
+.msg{padding:3px 4px;border-radius:6px;overflow-wrap:anywhere}
+.msg:active{background:#ffffff12}
+.msg .ts{color:#6b6b78;font-size:11px;margin-right:5px;font-variant-numeric:tabular-nums}
+.msg .badge{display:inline-block;font-size:10px;font-weight:700;padding:0 4px;border-radius:3px;margin-right:4px;vertical-align:1px;background:var(--line);color:var(--dim)}
+.msg .badge.bc{background:#e91916;color:#fff}.msg .badge.mod{background:#00ad03;color:#fff}.msg .badge.vip{background:#e005b9;color:#fff}.msg .badge.sub{background:var(--acc);color:#fff}
+.msg .n{font-weight:700}
+.msg.del{opacity:.35;text-decoration:line-through}
+.msg.sys{color:var(--dim);font-size:12px;font-style:italic}
+.chatbar{display:flex;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--bg)}
+.chatbar input{flex:1;padding:10px 12px;border-radius:20px}
+.chatbar button{border-radius:20px;padding:10px 16px}
+#newmsgs{position:absolute;left:50%;transform:translateX(-50%);bottom:70px;display:none;font-size:13px;padding:6px 12px;border-radius:99px;background:var(--acc);color:#fff;border:0}
+/* action sheet */
+#sheet{position:fixed;inset:0;background:#0009;display:none;z-index:8;align-items:flex-end}
+#sheet.on{display:flex}
+#sheet .in{width:100%;max-width:720px;margin:0 auto;background:var(--card);border-radius:14px 14px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom))}
+#sheet .who{font-weight:700}#sheet .txt{color:var(--dim);font-size:13px;margin:4px 0 12px;max-height:4.2em;overflow:hidden}
+#sheet .acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#sheet .acts button{padding:12px}
+.cats{margin-top:6px}.cat{display:flex;align-items:center;gap:8px;padding:6px;border-radius:8px;cursor:pointer}.cat:hover{background:#ffffff0d}
+.cat img{width:36px;height:48px;border-radius:4px;background:var(--line)}
+ol{padding-left:20px;margin:6px 0}li{margin:4px 0}
+a{color:#bf94ff}
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1>PS5 &rarr; Twitch</h1><span id="pill" class="pill">offline</span></div>
+  <nav>
+    <button data-t="stream" class="on">Stream</button><button data-t="channel">Channel</button>
+    <button data-t="chat">Chat</button><button data-t="mod">Mod</button><button data-t="setup">Setup</button>
+  </nav>
+</header>
+<main>
+
+<section id="stream" class="on">
+  <div class="card">
+    <div class="row" style="margin-bottom:10px">
+      <button id="go" class="b pri big">Go live</button>
+    </div>
+    <button id="brb" class="b big" style="margin-bottom:8px">Be right back</button>
+    <div class="muted" id="streamline">Not streaming.</div>
+  </div>
+<!--PV-->
+  <div class="card pv" id="pv">
+    <div class="pvhead" id="pvhead"><h2>Preview (what viewers see)</h2><span class="chev">&#9654;</span></div>
+    <div class="pvbody">
+      <div id="pvslot"></div>
+      <div class="muted" style="margin-top:6px">Twitch's own player, muted, about 5&ndash;10 s behind. If it shows an error, <a id="pvlink" target="_blank" rel="noopener" href="#">open the stream on Twitch</a>.</div>
+    </div>
+  </div>
+<!--/PV-->
+  <div class="card">
+    <h2>Health</h2>
+    <div class="grid">
+      <div class="stat"><b id="s_up">&ndash;</b><span>uptime</span></div>
+      <div class="stat"><b id="s_fps">&ndash;</b><span>fps</span></div>
+      <div class="stat"><b id="s_kbps">&ndash;</b><span>Mbps sent</span></div>
+      <div class="stat"><b id="s_view">&ndash;</b><span>viewers</span></div>
+      <div class="stat"><b id="s_rec">&ndash;</b><span>reconnects</span></div>
+      <div class="stat"><b id="s_drop">&ndash;</b><span>frames dropped</span></div>
+    </div>
+    <div class="muted" id="s_err" style="margin-top:8px"></div>
+  </div>
+  <div class="card">
+    <h2>Now playing</h2>
+    <div id="game">Nothing (Home screen)</div>
+    <div class="muted" id="catstatus"></div>
+  </div>
+</section>
+
+<section id="channel">
+  <div class="card" id="needlogin1" style="display:none"><span class="muted">Log in to Twitch on the Setup tab to change your title and category.</span></div>
+  <div class="card">
+    <h2>Stream info</h2>
+    <label for="title">Title</label>
+    <input id="title" maxlength="140" placeholder="Stream title">
+    <label>Category</label>
+    <div id="curcat" class="muted">&ndash;</div>
+    <input id="catq" placeholder="Search categories&hellip;" style="margin-top:6px">
+    <div id="cats" class="cats"></div>
+    <div class="toggle"><span>Set the category from the game I'm playing</span><input type="checkbox" id="autocat"></div>
+    <button id="savechan" class="b pri big">Save title</button>
+  </div>
+  <div class="card">
+    <h2>Stream marker</h2>
+    <div class="row"><input id="markdesc" placeholder="Note (optional)" style="flex:1"><button id="mark" class="b">Add marker</button></div>
+    <div class="muted" style="margin-top:6px">Marks this moment in the VOD (only while live).</div>
+  </div>
+</section>
+
+<section id="chat" style="position:relative">
+  <div id="chatlog"></div>
+  <button id="newmsgs">New messages &darr;</button>
+  <div class="chatbar"><input id="say" placeholder="Send a message" maxlength="500" enterkeyhint="send" autocomplete="off"><button id="send" class="b pri">Send</button></div>
+</section>
+
+<section id="mod">
+  <div class="card" id="needlogin2" style="display:none"><span class="muted">Log in to Twitch on the Setup tab to use moderation tools.</span></div>
+  <div class="card">
+    <h2>Chat modes</h2>
+    <div class="toggle"><span>Slow mode (30 s)</span><input type="checkbox" data-mode="slow_mode"></div>
+    <div class="toggle"><span>Followers only (10 min)</span><input type="checkbox" data-mode="follower_mode"></div>
+    <div class="toggle"><span>Subscribers only</span><input type="checkbox" data-mode="subscriber_mode"></div>
+    <div class="toggle"><span>Emote only</span><input type="checkbox" data-mode="emote_mode"></div>
+    <div class="toggle"><span>Unique messages</span><input type="checkbox" data-mode="unique_chat_mode"></div>
+    <button id="clearchat" class="b red" style="margin-top:6px">Clear chat</button>
+  </div>
+  <div class="card">
+    <h2>Raid / shoutout</h2>
+    <input id="target" placeholder="channel name">
+    <div class="row" style="margin-top:8px"><button id="raid" class="b">Start raid</button><button id="so" class="b">Shoutout</button></div>
+    <div class="muted" style="margin-top:6px">A raid starts after Twitch's 90 s countdown.</div>
+  </div>
+  <div class="card">
+    <h2>Unban</h2>
+    <div class="row"><input id="unbanname" placeholder="user name" style="flex:1"><button id="unban" class="b">Unban</button></div>
+  </div>
+  <div class="card">
+    <h2>In chat now</h2>
+    <button id="chatters" class="b">Load list</button>
+    <div id="chatterlist" class="muted" style="margin-top:8px"></div>
+  </div>
+</section>
+
+<section id="setup">
+  <div class="card">
+    <h2>Stream key</h2>
+    <div class="muted" id="keystate"></div>
+    <div class="row" style="margin-top:6px"><input id="key" type="password" autocomplete="off" placeholder="Paste stream key" style="flex:1"><button id="savekey" class="b">Save</button></div>
+    <div class="muted" style="margin-top:6px">From twitch.tv &rarr; Creator Dashboard &rarr; Settings &rarr; Stream. Stored encrypted on the PS5; never shown again.</div>
+  </div>
+  <div class="card">
+    <h2>Quality</h2>
+    <label for="bitrate">Video bitrate</label>
+    <select id="bitrate"><option value="6000">6 Mbps (best, 1080p60)</option><option value="4500">4.5 Mbps</option><option value="3000">3 Mbps (weak upload)</option></select>
+    <label for="ingest">Server</label>
+    <select id="ingest">
+      <option value="rtmps://ingest.global-contribute.live-video.net/app">Automatic, encrypted (RTMPS, port 443)</option>
+      <option value="rtmp://ingest.global-contribute.live-video.net/app">Automatic, plain (RTMP, port 1935)</option>
+    </select>
+    <div class="toggle"><span>Test mode (Twitch bandwidth test, not public)</span><input type="checkbox" id="testmode"></div>
+    <div class="toggle"><span>Show "Be right back" when I leave the game (Home screen, other apps)</span><input type="checkbox" id="autobrb"></div>
+    <div class="muted">Changes save right away.</div>
+  </div>
+  <div class="card">
+    <h2>Twitch account</h2>
+    <div id="acct" class="muted"></div>
+    <div id="clientbox">
+      <label for="cid">Twitch app client ID</label>
+      <div class="row"><input id="cid" autocomplete="off" placeholder="e.g. abcd1234..." style="flex:1"><button id="savecid" class="b">Save</button></div>
+      <ol class="muted">
+        <li>Open <a href="https://dev.twitch.tv/console/apps/create" target="_blank" rel="noopener">dev.twitch.tv/console/apps/create</a> (needs 2-factor login on your Twitch account).</li>
+        <li>Name: anything unique, e.g. <i>yourname-ps5-stream</i>. OAuth Redirect URL: <code>http://localhost</code>. Category: <i>Broadcaster Suite</i>. Client Type: <b>Public</b>.</li>
+        <li>Create, open the app, copy the <b>Client ID</b> here.</li>
+      </ol>
+    </div>
+    <div id="loginbox" style="display:none">
+      <button id="login" class="b pri big">Log in with Twitch</button>
+      <div id="devcode" style="display:none">
+        <div class="muted">On your phone, open <a id="devuri" target="_blank" rel="noopener" href="https://www.twitch.tv/activate">twitch.tv/activate</a> and enter:</div>
+        <div class="code" id="devusercode"></div>
+        <div class="muted" id="devstate">Waiting for you to approve&hellip;</div>
+      </div>
+    </div>
+    <button id="logout" class="b" style="display:none;margin-top:8px">Log out</button>
+  </div>
+</section>
+</main>
+<div id="sheet"><div class="in">
+  <div class="who" id="shwho"></div><div class="txt" id="shtxt"></div>
+  <div class="acts">
+    <button class="b" data-a="del">Delete message</button><button class="b" data-a="t60">Timeout 1 min</button>
+    <button class="b" data-a="t600">Timeout 10 min</button><button class="b red" data-a="ban">Ban</button>
+  </div>
+  <button class="b big" id="shcancel" style="margin-top:8px">Cancel</button>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
+let S=null, chatWs=null, chatChan='', chanLoaded=false;
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3500)}
+async function api(path,body){
+  const o=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+  const r=await fetch(path,o);let j={};try{j=await r.json()}catch(e){}
+  if(!r.ok&&j.message)throw new Error(j.message);if(!r.ok)throw new Error('error '+r.status);return j}
+async function act(path,body,okmsg){try{const j=await api(path,body||{});toast(okmsg||j.message||'Done');return j}catch(e){toast(e.message);return null}}
+function setHdr(){document.documentElement.style.setProperty('--hdr',document.querySelector('header').offsetHeight+'px')}
+addEventListener('resize',setHdr);setHdr();
+$$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('on',x==b));$$('section').forEach(s=>s.classList.toggle('on',s.id==b.dataset.t));
+  document.body.classList.toggle('chatmode',b.dataset.t=='chat');setHdr();if(b.dataset.t=='chat')scrollChat(true);if(b.dataset.t=='channel')loadChannel()});
+
+/*PV*/
+/* preview: closed by default; the player is only created when opened */
+$('#pvhead').onclick=()=>{const pv=$('#pv');pv.classList.toggle('open');
+  if(pv.classList.contains('open')){const login=S&&S.twitch.login;if(!login){$('#pvslot').innerHTML='<div class="muted">Log in to Twitch on the Setup tab first.</div>';return}
+    $('#pvlink').href='https://www.twitch.tv/'+encodeURIComponent(login);
+    $('#pvslot').innerHTML='<iframe class="pvframe" allowfullscreen allow="autoplay; fullscreen" src="https://player.twitch.tv/?channel='+encodeURIComponent(login)+'&parent='+encodeURIComponent(location.hostname)+'&muted=true&autoplay=true"></iframe>'}
+  else $('#pvslot').innerHTML=''};
+/*/PV*/
+function fmt(s){s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+'h '+m+'m':m+'m '+(s%60)+'s'}
+
+async function refresh(){
+  try{S=await api('/api/status')}catch(e){$('#pill').textContent='PS5 unreachable';return}
+  const st=S.stream,tw=S.twitch,se=S.settings;
+  const pill=$('#pill');pill.className='pill';
+  if(st.running){pill.textContent=se.test_mode?'TEST':(st.paused?'PAUSED':(st.connected?'LIVE':'RECONNECTING'));pill.classList.add(se.test_mode?'test':(st.paused?'paused':'live'))}else pill.textContent='offline';
+  const go=$('#go');go.textContent=st.running?'Stop stream':(se.test_mode?'Start test stream':'Go live');go.className='b big '+(st.running?'red':'pri');
+  $('#streamline').textContent=st.running?((st.connected?('Connected'+(st.tls?' (encrypted)':'')):'Connecting / reconnecting…')+(st.paused?(' — showing "Be right back"'+(st.brb_reason==1?' (button)':st.brb_reason==2?' (you left the game)':' (capture blocked)')):'')):(tw.key_set?'Not streaming.':'Add your stream key on the Setup tab first.');
+  $('#s_up').textContent=st.running?fmt(st.uptime_s):'–';$('#s_fps').textContent=st.running?st.fps.toFixed(1):'–';
+  $('#s_kbps').textContent=st.running?(st.kbps/1000).toFixed(1):'–';$('#s_rec').textContent=st.running?st.reconnects:'–';$('#s_drop').textContent=st.running?st.video_dropped:'–';
+  $('#s_err').textContent=st.running&&st.last_error&&st.reconnects?('Last network problem: '+st.last_error):'';
+  $('#game').textContent=S.game.name?(S.game.name+' ('+S.game.title_id+')'):'Nothing (Home screen)';
+  $('#catstatus').textContent=S.game.category_status||'';
+  $('#keystate').textContent=tw.key_set?'A stream key is saved.':'No stream key saved yet.';
+  $('#needlogin1').style.display=$('#needlogin2').style.display=tw.logged_in?'none':'block';
+  $('#acct').innerHTML=tw.logged_in?('Logged in as <b>'+esc(tw.display_name||tw.login)+'</b>'):(tw.client_id_set?'Client ID saved. Log in below.':'Not connected.');
+  $('#clientbox').style.display=tw.logged_in?'none':'block';$('#loginbox').style.display=(!tw.logged_in&&tw.client_id_set)?'block':'none';$('#logout').style.display=tw.logged_in?'inline-block':'none';
+  if(!document.activeElement||!['bitrate','ingest'].includes(document.activeElement.id)){$('#bitrate').value=String(se.bitrate_kbps);$('#ingest').value=se.ingest}
+  $('#testmode').checked=se.test_mode;$('#autocat').checked=se.auto_category;$('#autobrb').checked=se.auto_brb;
+  const brb=$('#brb');brb.style.display=st.running?'block':'none';brb.textContent=st.brb_manual?'Back to the game':'Be right back';brb.className='b big '+(st.brb_manual?'pri':'');
+  if(tw.login&&chatChan!==tw.login)startChat(tw.login);
+  if(tw.logged_in&&st.running){try{const l=await api('/api/live');$('#s_view').textContent=l.data&&l.data[0]?l.data[0].viewer_count:'–'}catch(e){}}else $('#s_view').textContent='–';
+}
+$('#brb').onclick=async()=>{await act('/api/brb',{on:!(S&&S.stream.brb_manual)});refresh()};
+$('#autobrb').onchange=()=>act('/api/settings',{auto_brb:$('#autobrb').checked},$('#autobrb').checked?'Leaving the game shows Be right back':'Home screen will be shown on stream');
+$('#go').onclick=async()=>{const b=$('#go');b.disabled=true;if(S&&S.stream.running){if(confirm('Stop the stream?'))await act('/api/stream/stop')}else await act('/api/stream/start');b.disabled=false;refresh()};
+
+/* setup */
+$('#savekey').onclick=async()=>{const k=$('#key').value.trim();if(!k)return;if(await act('/api/streamkey',{key:k}))$('#key').value='';refresh()};
+/* settings save as soon as they change (the 3 s refresh would otherwise undo them) */
+async function saveSet(body,msg){await act('/api/settings',body,msg);refresh()}
+$('#testmode').onchange=()=>saveSet({test_mode:$('#testmode').checked},$('#testmode').checked?'Test mode on: streams are not public':'Test mode off: Go live is public');
+$('#bitrate').onchange=()=>saveSet({bitrate_kbps:+$('#bitrate').value},'Bitrate saved (next stream)');
+$('#ingest').onchange=()=>saveSet({ingest:$('#ingest').value},'Server saved (next stream)');
+$('#savecid').onclick=async()=>{await act('/api/twitch/client',{client_id:$('#cid').value.trim()});refresh()};
+$('#login').onclick=async()=>{const j=await act('/api/twitch/login',{},'Approve the code on twitch.tv/activate');if(!j)return;showCode(j);pollLogin()};
+function showCode(j){$('#devcode').style.display='block';$('#devusercode').textContent=j.user_code;$('#devuri').href=j.verification_uri||'https://www.twitch.tv/activate'}
+async function pollLogin(){for(let i=0;i<400;i++){await new Promise(r=>setTimeout(r,3000));let j;try{j=await api('/api/twitch/login')}catch(e){continue}
+  if(j.state=='done'){toast('Logged in');$('#devcode').style.display='none';refresh();return}
+  if(j.state!='pending'){$('#devstate').textContent=j.state=='expired'?'Code expired — tap Log in again.':j.state;return}}}
+$('#logout').onclick=async()=>{if(confirm('Log out of Twitch on the PS5?')){await act('/api/twitch/logout');refresh()}};
+
+/* channel */
+async function loadChannel(){if(!S||!S.twitch.logged_in)return;try{const j=await api('/api/channel');const c=j.data&&j.data[0];if(c){if(document.activeElement!==$('#title'))$('#title').value=c.title;$('#curcat').textContent='Current: '+(c.game_name||'none')}}catch(e){toast(e.message)}}
+$('#savechan').onclick=async()=>{await act('/api/channel',{title:$('#title').value},'Title saved');loadChannel()};
+let catT=null;$('#catq').oninput=()=>{clearTimeout(catT);catT=setTimeout(async()=>{const q=$('#catq').value.trim();if(!q){$('#cats').innerHTML='';return}
+  try{const j=await api('/api/categories?q='+encodeURIComponent(q));$('#cats').innerHTML='';(j.data||[]).forEach(c=>{const d=document.createElement('div');d.className='cat';
+  d.innerHTML='<img alt="" src="'+esc((c.box_art_url||'').replace('52x72','72x96'))+'"><span>'+esc(c.name)+'</span>';
+  d.onclick=async()=>{if(await act('/api/channel',{game_id:c.id},'Category: '+c.name)){$('#cats').innerHTML='';$('#catq').value='';loadChannel()}};$('#cats').appendChild(d)})}catch(e){toast(e.message)}},350)};
+$('#autocat').onchange=()=>act('/api/settings',{auto_category:$('#autocat').checked},$('#autocat').checked?'Category will follow your game':'Auto category off');
+$('#mark').onclick=()=>act('/api/marker',{description:$('#markdesc').value},'Marker added');
+
+/* mod */
+$$('[data-mode]').forEach(cb=>cb.onchange=()=>{const b={};b[cb.dataset.mode]=cb.checked;if(cb.dataset.mode=='slow_mode'&&cb.checked)b.slow_mode_wait_time=30;if(cb.dataset.mode=='follower_mode'&&cb.checked)b.follower_mode_duration=10;act('/api/chat/settings',b,'Chat mode updated')});
+async function loadModes(){if(!S||!S.twitch.logged_in)return;try{const j=await api('/api/chat/settings');const c=j.data&&j.data[0];if(c)$$('[data-mode]').forEach(cb=>cb.checked=!!c[cb.dataset.mode])}catch(e){}}
+document.querySelector('[data-t=mod]').addEventListener('click',loadModes);
+$('#clearchat').onclick=()=>{if(confirm('Clear all chat messages?'))act('/api/mod/delete',{},'Chat cleared')};
+$('#raid').onclick=()=>{const t=$('#target').value.trim();if(t&&confirm('Raid '+t+'?'))act('/api/raid',{login:t},'Raid queued — 90 s countdown')};
+$('#so').onclick=()=>{const t=$('#target').value.trim();if(t)act('/api/shoutout',{login:t},'Shoutout sent')};
+$('#unban').onclick=()=>{const t=$('#unbanname').value.trim();if(t)act('/api/mod/unban',{login:t},'Unbanned '+t)};
+$('#chatters').onclick=async()=>{try{const j=await api('/api/chatters');$('#chatterlist').textContent=(j.total||0)+' in chat: '+(j.data||[]).map(c=>c.user_name).join(', ')}catch(e){toast(e.message)}};
+
+/* chat: read straight from Twitch (anonymous, read-only); send + mod via the PS5 */
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function parseTags(t){const o={};t.split(';').forEach(kv=>{const i=kv.indexOf('=');o[kv.slice(0,i)]=kv.slice(i+1).replace(/\\s/g,' ')});return o}
+const chatlog=()=>$('#chatlog');
+function nearBottom(){const b=chatlog();return b.scrollTop+b.clientHeight>=b.scrollHeight-60}
+function scrollChat(force){const b=chatlog();if(force||nearBottom()){b.scrollTop=b.scrollHeight;$('#newmsgs').style.display='none'}else $('#newmsgs').style.display='block'}
+$('#newmsgs').onclick=()=>scrollChat(true);
+chatlog().addEventListener('scroll',()=>{if(nearBottom())$('#newmsgs').style.display='none'});
+function badges(t){const b=t.badges||'';let h='';if(/broadcaster/.test(b))h+='<span class="badge bc">HOST</span>';if(/moderator/.test(b))h+='<span class="badge mod">MOD</span>';if(/vip/.test(b))h+='<span class="badge vip">VIP</span>';if(/subscriber/.test(b))h+='<span class="badge sub">SUB</span>';return h}
+function hhmm(){const d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
+let sheetMsg=null;
+function addMsg(tags,nick,text){const d=document.createElement('div');d.className='msg';d.dataset.id=tags.id||'';d.dataset.uid=tags['user-id']||'';
+  const name=tags['display-name']||nick;d.dataset.name=name;d.dataset.text=text;
+  d.innerHTML='<span class="ts">'+hhmm()+'</span>'+badges(tags)+'<span class="n" style="color:'+esc(tags.color||'#bf94ff')+'">'+esc(name)+'</span>: '+esc(text);
+  d.onclick=()=>{if(!S||!S.twitch.logged_in||d.classList.contains('del'))return;sheetMsg=d;$('#shwho').textContent=name;$('#shtxt').textContent=text;$('#sheet').classList.add('on')};
+  const stick=nearBottom();chatlog().appendChild(d);while(chatlog().children.length>250)chatlog().firstChild.remove();scrollChat(stick)}
+function sys(t){const d=document.createElement('div');d.className='msg sys';d.textContent=t;chatlog().appendChild(d);scrollChat(false)}
+$('#shcancel').onclick=$('#sheet').onclick=e=>{if(e.target===$('#sheet')||e.target===$('#shcancel'))$('#sheet').classList.remove('on')};
+$$('#sheet [data-a]').forEach(b=>b.onclick=()=>{const d=sheetMsg,a=b.dataset.a;if(!d)return;const name=d.dataset.name;
+  if(a=='del')act('/api/mod/delete',{message_id:d.dataset.id},'Message deleted');
+  if(a=='t60'||a=='t600')act('/api/mod/ban',{user_id:d.dataset.uid,duration:a=='t60'?60:600,reason:'timeout'},'Timed out '+name);
+  if(a=='ban'){if(!confirm('Ban '+name+'?'))return;act('/api/mod/ban',{user_id:d.dataset.uid,reason:'banned from PS5 control page'},'Banned '+name)}
+  $('#sheet').classList.remove('on')});
+function startChat(chan){chatChan=chan;if(chatWs)try{chatWs.close()}catch(e){}
+  const ws=new WebSocket('wss://irc-ws.chat.twitch.tv:443');chatWs=ws;
+  ws.onopen=()=>{ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');ws.send('PASS SCHMOOPIIE');ws.send('NICK justinfan'+Math.floor(10000+Math.random()*80000));ws.send('JOIN #'+chan);sys('Connected to chat')};
+  ws.onmessage=e=>e.data.split('\r\n').forEach(line=>{if(!line)return;if(line.startsWith('PING'))return ws.send('PONG :tmi.twitch.tv');
+    let tags={},rest=line;if(rest[0]=='@'){const i=rest.indexOf(' ');tags=parseTags(rest.slice(1,i));rest=rest.slice(i+1)}
+    const m=rest.match(/^:(\w+)!\S+ PRIVMSG #\S+ :(.*)$/);if(m)return addMsg(tags,m[1],m[2]);
+    if(/ CLEARMSG /.test(rest)&&tags['target-msg-id']){const el=document.querySelector('.msg[data-id="'+tags['target-msg-id']+'"]');if(el)el.classList.add('del')}
+    if(/ CLEARCHAT /.test(rest)){const u=tags['target-user-id'];$$('.msg').forEach(el=>{if(!u||el.dataset.uid==u)el.classList.add('del')})}});
+  ws.onclose=()=>{if(chatWs===ws){sys('Chat disconnected, reconnecting…');setTimeout(()=>{if(chatWs===ws)startChat(chan)},3000)}}}
+$('#send').onclick=async()=>{const m=$('#say').value.trim();if(!m)return;if(await act('/api/chat/send',{message:m},'Sent'))$('#say').value=''};
+$('#say').onkeydown=e=>{if(e.key=='Enter')$('#send').click()};
+
+refresh();setInterval(refresh,3000);
+</script>
+</body>
+</html>
