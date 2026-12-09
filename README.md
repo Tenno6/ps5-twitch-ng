@@ -13,14 +13,14 @@ Tested on firmware 13.60 only.
 | `common/` | Shared code: capture, AAC, FLV, RTMP/RTMPS, TLS, Twitch API, vault, game and focus detection |
 | `tools/` | Page embedder, dependency script, "Be right back" clip generator, PC-side tests |
 | `assets/` | The "Be right back" clip |
-| `third_party/cjson/` | Vendored cJSON; fdk-aac comes from `tools/fetch-deps.sh` |
+| `third_party/cjson/` | Vendored cJSON; the faac AAC encoder comes from `tools/fetch-deps.sh` |
 
 ## Build
 
-Needs [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) (default `~/ps5-payload-sdk`, or set `PS5_PAYLOAD_SDK`), cmake, git and python3.
+Needs [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) (default `~/ps5-payload-sdk`, or set `PS5_PAYLOAD_SDK`), meson, ninja, git and python3.
 
 ```sh
-tools/fetch-deps.sh                     # once: clones and builds fdk-aac (add --host for the PC tests)
+tools/fetch-deps.sh                     # once: clones and builds faac (add --host for the PC tests)
 make -C twitch-ng BUILD=1               # -> twitch-ng/twitch-ng1.elf
 make -C twitch-ng PREVIEW=0 BUILD=1     # -> twitch-ng/twitch-ng-nopreview1.elf (no Twitch preview card)
 ```

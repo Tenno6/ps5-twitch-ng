@@ -34,9 +34,9 @@
 #define OLD_CONFIG DIR "/config.ini"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "4-nopreview"
+#define VERSION "4-faac-nopreview"
 #else
-#define VERSION "4"
+#define VERSION "4-faac"
 #endif
 
 /* ---------------- settings ---------------- */

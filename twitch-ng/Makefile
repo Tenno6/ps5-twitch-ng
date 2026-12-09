@@ -20,7 +20,7 @@ CJSON := ../third_party/cjson
 PREFIX := ../third_party/prefix
 CFLAGS := -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -Wno-unreachable-code-generic-assoc -O2 \
           -I$(COMMON) -I$(CJSON) -I$(PREFIX)/include -I$(GEN) -I. $(VARIANT_CFLAGS)
-LDLIBS := $(PREFIX)/lib/libfdk-aac.a -lpthread -lkernel_sys -lSceSystemService
+LDLIBS := $(PREFIX)/lib/libfaac.a -lpthread -lkernel_sys -lSceSystemService
 SRCS := main.c $(COMMON)/streamer.c $(COMMON)/stream_avcap.c $(COMMON)/log.c $(COMMON)/av_mux.c \
         $(COMMON)/flv.c $(COMMON)/rtmp.c $(COMMON)/tls.c $(COMMON)/stream_out.c $(COMMON)/aac_enc.c \
         $(COMMON)/vault.c $(COMMON)/https.c $(COMMON)/http_server.c $(COMMON)/twitch_api.c \

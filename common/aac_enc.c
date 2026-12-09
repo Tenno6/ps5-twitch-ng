@@ -1,30 +1,39 @@
 #include "aac_enc.h"
 
-#include <fdk-aac/aacenc_lib.h>
+/* AAC-LC encoder on faac (LGPL-2.1, https://github.com/FreewareAdvancedAudio/faac).
+ * faac takes float input at unity full scale, so the PCM goes in unchanged. */
+#include <faac.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct aac_enc {
-  HANDLE_AACENCODER h;
-  AACENC_InfoStruct info;
-  INT_PCM pcm16[AAC_FRAME_SAMPLES * 2];
+  faac_encoder *h;
+  faac_encoder_info info;
+  float silence[AAC_FRAME_SAMPLES * 2];
+  uint8_t *buf; /* faac wants room for its worst case (info.max_output_bytes) */
 };
 
 aac_enc_t *aac_enc_open(uint32_t bitrate) {
   aac_enc_t *e = calloc(1, sizeof *e);
   if (!e) return NULL;
-  if (aacEncOpen(&e->h, 0, 2) != AACENC_OK) goto fail;
-  if (aacEncoder_SetParam(e->h, AACENC_AOT, AOT_AAC_LC) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_SAMPLERATE, 48000) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_CHANNELMODE, MODE_2) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_CHANNELORDER, 1) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_BITRATE, bitrate) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_TRANSMUX, TT_MP4_RAW) != AACENC_OK ||
-      aacEncoder_SetParam(e->h, AACENC_AFTERBURNER, 1) != AACENC_OK)
-    goto fail;
-  if (aacEncEncode(e->h, NULL, NULL, NULL, NULL) != AACENC_OK) goto fail;
-  if (aacEncInfo(e->h, &e->info) != AACENC_OK) goto fail;
-  if (e->info.frameLength != AAC_FRAME_SAMPLES) goto fail;
+
+  faac_params p;
+  if (faac_params_init(&p, sizeof p) != FAAC_OK) goto fail;
+  p.sample_rate = 48000;
+  p.channels = 2;
+  p.object_type = FAAC_OBJ_LC;
+  p.bit_rate = bitrate;              /* whole stream, both channels */
+  p.rate_control = FAAC_RC_CBR;      /* Twitch asks for constant bitrate */
+  p.stream_format = FAAC_STREAM_RAW; /* FLV carries the ASC out of band */
+  p.input_format = FAAC_INPUT_FLOAT;
+  if (faac_encoder_open(&p, &e->h) != FAAC_OK) goto fail;
+
+  e->info.struct_size = sizeof e->info;
+  if (faac_encoder_get_info(e->h, &e->info) != FAAC_OK) goto fail;
+  if (e->info.frame_samples != AAC_FRAME_SAMPLES) goto fail;
+  if (e->info.asc_size == 0 || e->info.asc_size > sizeof e->info.asc) goto fail;
+  e->buf = malloc(e->info.max_output_bytes);
+  if (!e->buf) goto fail;
   return e;
 fail:
   aac_enc_close(e);
@@ -33,36 +42,29 @@ fail:
 
 void aac_enc_close(aac_enc_t *e) {
   if (!e) return;
-  if (e->h) aacEncClose(&e->h);
+  if (e->h) faac_encoder_close(&e->h);
+  free(e->buf);
   free(e);
 }
 
 size_t aac_enc_asc(aac_enc_t *e, uint8_t *out, size_t cap) {
-  size_t n = e->info.confSize;
+  size_t n = e->info.asc_size;
   if (n > cap) return 0;
-  memcpy(out, e->info.confBuf, n);
+  memcpy(out, e->info.asc, n);
   return n;
 }
 
-uint32_t aac_enc_delay(aac_enc_t *e) { return e->info.nDelay; }
+/* Priming in samples per channel: access unit j (counting only the ones that
+ * come out) decodes to input samples starting at j*1024 - delay. */
+uint32_t aac_enc_delay(aac_enc_t *e) { return e->info.encoder_delay; }
 
+/* A stereo AAC-LC frame is at most 1536 bytes (6144 bits per channel), so it
+ * always fits the caller's 2048-byte buffer; faac itself asks for more. */
 int aac_enc_encode(aac_enc_t *e, const float *pcm, uint8_t *out, size_t cap) {
-  for (int i = 0; i < AAC_FRAME_SAMPLES * 2; i++) {
-    float v = pcm ? pcm[i] * 32768.0f : 0.0f;
-    if (v > 32767.0f) v = 32767.0f;
-    if (v < -32768.0f) v = -32768.0f;
-    e->pcm16[i] = (INT_PCM)v;
-  }
-
-  void *in_ptr = e->pcm16, *out_ptr = out;
-  INT in_id = IN_AUDIO_DATA, in_size = (INT)sizeof e->pcm16, in_el = (INT)sizeof(INT_PCM);
-  INT out_id = OUT_BITSTREAM_DATA, out_size = (INT)cap, out_el = 1;
-  AACENC_BufDesc in_buf = {1, &in_ptr, &in_id, &in_size, &in_el};
-  AACENC_BufDesc out_buf = {1, &out_ptr, &out_id, &out_size, &out_el};
-  AACENC_InArgs in_args = {AAC_FRAME_SAMPLES * 2, 0};
-  AACENC_OutArgs out_args;
-  memset(&out_args, 0, sizeof out_args);
-
-  if (aacEncEncode(e->h, &in_buf, &out_buf, &in_args, &out_args) != AACENC_OK) return -1;
-  return out_args.numOutBytes;
+  uint32_t n = 0;
+  faac_status st = faac_encoder_encode(e->h, pcm ? pcm : e->silence, AAC_FRAME_SAMPLES * 2,
+                                       e->buf, e->info.max_output_bytes, &n);
+  if (st != FAAC_OK || n > cap) return -1;
+  memcpy(out, e->buf, n);
+  return (int)n;
 }

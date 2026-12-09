@@ -12,10 +12,10 @@ capture-dump/*.h264
 capture-dump/*.pcm
 
 # third-party: fetched and built by tools/fetch-deps.sh
-third_party/fdk-aac/
+third_party/faac/
 third_party/ps5-discord-ng/
-third_party/build-fdk/
-third_party/build-fdk-host/
+third_party/build-faac/
+third_party/build-faac-host/
 third_party/prefix/
 third_party/prefix-host/
 

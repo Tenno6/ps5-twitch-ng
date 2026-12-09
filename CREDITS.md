@@ -11,7 +11,7 @@ files.
 |---|---|---|---|
 | [ps5-discord-ng](https://github.com/geodox/ps5-discord-ng) by geodox | Avcap2 capture (`common/stream_avcap.c`, copied and modified); game detection (`common/game_detect.c`, from `src/presence.c`); the approach for loading the system TLS library and its function IDs (`common/tls.c`) and the console-bound vault (`common/vault.c`) | MIT, Copyright (c) 2026 geodox | `common/LICENSE.ps5-discord-ng` |
 | [cJSON](https://github.com/DaveGamble/cJSON) | JSON in the control daemon | MIT, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors | `third_party/cjson/LICENSE` |
-| [fdk-aac](https://github.com/mstorsjo/fdk-aac) (Fraunhofer FDK AAC) | AAC audio encoder, statically linked | Fraunhofer FDK AAC license (no patent license granted) | `third_party/fdk-aac/NOTICE` |
+| [faac](https://github.com/FreewareAdvancedAudio/faac) 3.0.1 (Freeware Advanced Audio Coder; FAAC developers, see its `AUTHORS`) | AAC-LC audio encoder (`libfaac` only), statically linked | LGPL-2.1-or-later | `common/LICENSE.faac` |
 | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) | Toolchain and runtime linked into every payload | GPLv3+ (files in `include/freebsd` are BSD) | in the SDK |
 
 Root certificates in `common/ca_roots.h` (Amazon Root CA 1, Starfield Services
@@ -23,14 +23,14 @@ with the DejaVu Sans font.
 
 - **Source only:** keep the license files above, and keep the credit comments
   at the top of `common/stream_avcap.c` and `common/game_detect.c`.
-- **Binaries (`.elf`):** every payload links GPLv3 code from ps5-payload-sdk, so
-  the matching source must be offered under GPLv3. The Fraunhofer FDK license
-  is generally considered incompatible with the GPL, so before publishing
-  binaries, replace fdk-aac with an LGPL encoder such as
-  [faac](https://github.com/FreewareAdvancedAudio/faac) (the encoder sits behind
-  `common/aac_enc.h`, so only `common/aac_enc.c` changes). If fdk-aac stays,
-  binaries must ship with its full license text and its source, and
-  Fraunhofer's name may not be used to promote the project.
+- **Binaries (`.elf`):** every payload links GPLv3 code from ps5-payload-sdk,
+  so whoever receives a `.elf` may ask for the matching source under GPLv3:
+  give them this repository at the same commit. faac is LGPL-2.1-or-later,
+  which works with GPLv3. Because it is linked statically, send its license
+  (`common/LICENSE.faac`) with the binary and point to its source (the
+  pinned commit in `tools/fetch-deps.sh`); handing over this repository
+  covers both. faac's README notes that using AAC may need
+  patent licenses in some countries; that is on whoever distributes it.
 
 ## Not included, but learned from
 
