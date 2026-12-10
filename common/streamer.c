@@ -79,6 +79,27 @@ static int want_profile(long t, long retry_at) {
 /* placeholder pacing (video thread only) */
 static long g_ph_base, g_ph_count;
 static int g_ph_idx;
+static int g_ph_slot = -1;   /* slot whose clip is playing */
+static unsigned g_ph_gen;    /* ...and which version of it */
+
+/* Scenes: one clip per reason (NULL = built-in "Be right back"). Written by
+ * streamer_set_scene(), read by the video thread; both under g_scene_mtx, so a
+ * clip is never freed while a frame of it is being sent. */
+static pthread_mutex_t g_scene_mtx = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+  scene_clip_t *clip;
+  int audio;
+  char id[24];
+  unsigned gen;
+} g_slot[STREAMER_SLOTS];
+static const scene_clip_t g_builtin = {(uint8_t *)placeholder_data, sizeof placeholder_data,
+                                       (uint32_t *)placeholder_off, PLACEHOLDER_FRAMES, 0, 0};
+static char g_scene_on[24];             /* id on screen, under g_scene_mtx */
+static volatile int g_pause_audio;      /* SCENE_AUDIO_* of the scene on screen */
+
+static int slot_for(int reason) {
+  return reason == 1 ? STREAMER_SLOT_MANUAL : reason == 2 ? STREAMER_SLOT_AWAY : STREAMER_SLOT_BLOCKED;
+}
 
 static long now_ms(void) {
   struct timespec ts;
@@ -110,17 +131,41 @@ static void enter_pause(const char *why) {
   g_paused = 1;
   g_pauses++;
   g_ph_idx = 0; /* start on the clip's IDR */
+  g_ph_slot = -1;
   g_ph_count = 0;
   g_ph_base = now_ms() - g_t0;
   slog("[video] paused at %ld s: %s\n", g_ph_base / 1000, why);
 }
 
 static void emit_placeholder(long t) {
+  static long back_since; /* when the scene stopped being wanted (still paused) */
+  int slot = slot_for(g_brb_reason);
+  /* Back to the game: the scene stays up until the game's keyframe arrives
+   * (usually the next frame) instead of flashing the "capture blocked" one.
+   * Only if the game still hasn't come back after 1.5 s is it blocked. */
+  if (g_brb_reason == 0 && (g_ph_slot == STREAMER_SLOT_MANUAL || g_ph_slot == STREAMER_SLOT_AWAY)) {
+    if (!back_since) back_since = t ? t : 1;
+    if (t - back_since < 1500) slot = g_ph_slot;
+  } else {
+    back_since = 0;
+  }
+  pthread_mutex_lock(&g_scene_mtx);
+  const scene_clip_t *c = g_slot[slot].clip ? g_slot[slot].clip : &g_builtin;
+  if (slot != g_ph_slot || g_slot[slot].gen != g_ph_gen) { /* another scene: start on its keyframe */
+    if (g_ph_slot >= 0) slog("[video] scene %s\n", g_slot[slot].id[0] ? g_slot[slot].id : "built-in");
+    g_ph_slot = slot;
+    g_ph_gen = g_slot[slot].gen;
+    g_ph_idx = 0;
+  }
+  if (g_ph_idx >= c->frames) g_ph_idx = 0;
+  g_pause_audio = g_slot[slot].audio;
+  snprintf(g_scene_on, sizeof g_scene_on, "%s", g_slot[slot].id);
   int i = g_ph_idx;
-  av_mux_video(&g_mux, t, placeholder_data + placeholder_off[i],
-               placeholder_off[i + 1] - placeholder_off[i]);
-  av_mux_audio_fill(&g_mux, t);
-  g_ph_idx = (i + 1) % PLACEHOLDER_FRAMES;
+  av_mux_video(&g_mux, t, c->data + c->off[i], c->off[i + 1] - c->off[i]);
+  int frames = c->frames;
+  pthread_mutex_unlock(&g_scene_mtx);
+  av_mux_audio_fill(&g_mux, t); /* silence only if no audio went out for 300 ms */
+  g_ph_idx = (i + 1) % frames;
   g_ph_count++;
   g_placeholder_frames++;
 }
@@ -174,7 +219,7 @@ static void *video_thread(void *arg) {
       int w = brb_wanted(t);
       if (w) {
         g_brb_reason = w;
-        enter_pause(w == 1 ? "\"Be right back\" switched on" : "game not in front (Home screen or another app)");
+        enter_pause(w == 1 ? "scene switched on" : "game not in front (Home screen or another app)");
         continue;
       }
       if (g_key_wanted || t >= next_key) {
@@ -406,12 +451,18 @@ static void *audio_thread(void *arg) {
       mic_mix_set_timing(mx, g_attack_ms, g_hold_ms, g_release_ms, g_voice_min_db);
       mic_mix_push_mix(mx, info_counter(info), pcm, n);
       if (n2 > 0) mic_mix_push_game(mx, info_counter(info2), pcm2, n2);
+      /* While a scene is up its audio setting decides: game (+ mic), mic
+       * only, or nothing (the feeds stay lined up either way). */
+      int pa = g_paused ? g_pause_audio : -1;
+      mic_mix_set_game_off(mx, pa == SCENE_AUDIO_MIC);
       int k;
       while ((k = mic_mix_pull(mx, mixed, 4096)) > 0)
-        if (!g_paused) av_mux_audio(&g_mux, now_ms() - g_t0, mixed, k);
-      continue; /* during "Be right back" the feeds stay lined up; nothing goes out */
+        if (pa != SCENE_AUDIO_SILENT) av_mux_audio(&g_mux, now_ms() - g_t0, mixed, k);
+      continue;
     }
-    if (g_paused) continue; /* placeholder is up: silence (filled by the video thread) */
+    /* Scene up: only "game audio" keeps sending (mic only needs the separated
+     * feeds above); otherwise silence, filled by the video thread. */
+    if (g_paused && g_pause_audio != SCENE_AUDIO_GAME) continue;
     av_mux_audio(&g_mux, now_ms() - g_t0, pcm, n);
   }
   pthread_mutex_lock(&g_mx_mtx);
@@ -633,6 +684,11 @@ void streamer_status(streamer_status_t *s) {
   }
   pthread_mutex_unlock(&g_mx_mtx);
   s->brb_reason = g_paused ? g_brb_reason : 0;
+  if (g_paused) {
+    pthread_mutex_lock(&g_scene_mtx);
+    snprintf(s->scene, sizeof s->scene, "%s", g_scene_on);
+    pthread_mutex_unlock(&g_scene_mtx);
+  }
 }
 
 void streamer_set_brb(int on) { g_brb_manual = on ? 1 : 0; }
@@ -651,3 +707,21 @@ void streamer_set_mic_levels(float duck_db, float mic_gain_db) {
   g_mic_gain_db = mic_gain_db;
 }
 void streamer_set_auto_brb(int on) { g_brb_auto = on ? 1 : 0; }
+
+void streamer_set_scene(int slot, scene_clip_t *clip, int audio, const char *id) {
+  if (slot < 0 || slot >= STREAMER_SLOTS) {
+    if (clip) scene_clip_free(clip);
+    free(clip);
+    return;
+  }
+  if (audio < SCENE_AUDIO_SILENT || audio > SCENE_AUDIO_MIC) audio = SCENE_AUDIO_SILENT;
+  pthread_mutex_lock(&g_scene_mtx);
+  scene_clip_t *old = g_slot[slot].clip;
+  g_slot[slot].clip = clip;
+  g_slot[slot].audio = audio;
+  snprintf(g_slot[slot].id, sizeof g_slot[slot].id, "%s", id ? id : "");
+  g_slot[slot].gen++;
+  pthread_mutex_unlock(&g_scene_mtx);
+  if (old) scene_clip_free(old);
+  free(old);
+}

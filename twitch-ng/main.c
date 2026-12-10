@@ -14,6 +14,7 @@
 #include "game_detect.h"
 #include "http_server.h"
 #include "net_resolve.h"
+#include "scenes.h"
 #include "https.h"
 #include "stream_log.h"
 #include "streamer.h"
@@ -23,6 +24,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,9 +41,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "6.5-faac-nopreview"
+#define VERSION "7.0-faac-nopreview"
 #else
-#define VERSION "6.5-faac"
+#define VERSION "7.0-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -83,6 +85,7 @@ static void duck_settings(cJSON *o) {
 }
 
 static volatile int g_yt_key_set; /* youtube.bin holds a key */
+static volatile time_t g_ending_until; /* showing the end scene; the stream stops then */
 
 static void settings_save_locked(void) {
   cJSON *j = cJSON_CreateObject();
@@ -274,6 +277,8 @@ static void *watcher(void *arg) {
       snprintf(last_set, sizeof last_set, "%s", name);
     }
 
+    scenes_tick();
+
     if (time(NULL) >= next_keepalive) { /* Twitch requires hourly validation */
       twitch_keepalive();
       next_keepalive = time(NULL) + 3600;
@@ -307,6 +312,8 @@ static char *json_status(void) {
   cJSON_AddNumberToObject(st, "mix_offset", s.mix_offset);
   cJSON_AddNumberToObject(st, "mic_threshold_db", s.mic_threshold_db);
   cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
+  cJSON_AddStringToObject(st, "scene", s.scene);
+  cJSON_AddNumberToObject(st, "ending_s", g_ending_until ? (double)(g_ending_until > time(NULL) ? g_ending_until - time(NULL) : 0) : -1);
   cJSON_AddNumberToObject(st, "uptime_s", (double)s.uptime_s);
   cJSON_AddNumberToObject(st, "fps", s.fps);
   cJSON_AddNumberToObject(st, "kbps", s.kbps);
@@ -368,6 +375,7 @@ static char *json_status(void) {
   cJSON_AddNumberToObject(se, "release_ms", g_set.release_ms);
   cJSON_AddNumberToObject(se, "voice_min_db", g_set.voice_min_db);
   pthread_mutex_unlock(&g_smtx);
+  scenes_status(j);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
   cJSON_Delete(j);
@@ -448,7 +456,23 @@ static void *quit_later(void *arg) {
   return NULL;
 }
 
+/* Ending with an end scene: the stream stops after it has been up a while.
+ * Another stop press (or a new stream) cancels the wait. */
+static unsigned g_end_gen;
+
+static void *end_later(void *arg) {
+  unsigned gen = (unsigned)(uintptr_t)arg;
+  while (time(NULL) < g_ending_until && g_end_gen == gen) sleep(1);
+  if (g_end_gen != gen) return NULL;
+  g_ending_until = 0;
+  streamer_stop("stopped after the end scene");
+  scenes_stream_stopped();
+  notify("Stream stopped");
+  return NULL;
+}
+
 static void handle(const http_req_t *q, http_resp_t *r) {
+  if (scenes_handle(q, r)) return; /* scene uploads are raw bytes, not JSON */
   int post = !strcmp(q->method, "POST");
   cJSON *body = post && q->body_len ? cJSON_Parse(q->body) : NULL;
   char me[32], path[700], *resp = NULL;
@@ -492,6 +516,9 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     if (err) http_reply_json(r, 400, msg_json(0, err));
     else if (streamer_start(&c) != 0) http_reply_json(r, 409, msg_json(0, "already streaming"));
     else {
+      g_end_gen++;
+      g_ending_until = 0;
+      scenes_stream_started();
       if (tw && test) snprintf(m, sizeof m, "%s started (Twitch as a test stream)", where);
       else snprintf(m, sizeof m, "Streaming to %s", where);
       notify("%s", m);
@@ -499,7 +526,25 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     }
     memset(&c, 0, sizeof c);
   } else if (post && !strcmp(q->path, "/api/stream/stop")) {
+    /* With an end scene: show it, stop when its time is up. Pressing stop
+     * again (or {"now":true}) stops right away. */
+    int now = cJSON_IsTrue(body ? cJSON_GetObjectItem(body, "now") : NULL) || g_ending_until;
+    int d = now ? 0 : scenes_stop_delay();
+    if (d > 0) {
+      g_ending_until = time(NULL) + d;
+      pthread_t t;
+      if (pthread_create(&t, NULL, end_later, (void *)(uintptr_t)++g_end_gen) == 0) {
+        pthread_detach(t);
+        char m[80];
+        snprintf(m, sizeof m, "Showing your end scene for %d s, then stopping", d);
+        http_reply_json(r, 200, msg_json(1, m));
+        goto out;
+      }
+    }
+    g_end_gen++;
+    g_ending_until = 0;
     streamer_stop("stopped from the control page");
+    scenes_stream_stopped();
     notify("Stream stopped");
     http_reply_json(r, 200, msg_json(1, "stopped"));
 
@@ -518,7 +563,7 @@ static void handle(const http_req_t *q, http_resp_t *r) {
   } else if (post && !strcmp(q->path, "/api/brb")) {
     cJSON *on = body ? cJSON_GetObjectItem(body, "on") : NULL;
     int v = cJSON_IsTrue(on);
-    streamer_set_brb(v);
+    scenes_show_brb(v);
     http_reply_json(r, 200, msg_json(1, v ? "Be right back is on" : "Back to the game"));
   } else if (post && !strcmp(q->path, "/api/settings")) {
     if (!body) { http_reply_json(r, 400, msg_json(0, "bad request")); goto out; }
@@ -744,6 +789,7 @@ int main(void) {
   streamer_set_mic_levels((float)g_set.duck_db, (float)g_set.mic_gain_db);
   streamer_set_duck_timing(g_set.attack_ms, g_set.hold_ms, g_set.release_ms, (float)g_set.voice_min_db);
   import_old_key();
+  scenes_init(DIR "/scenes");
   slog("[boot] settings loaded\n");
   log_sync();
   boot_mark("4 settings loaded");

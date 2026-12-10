@@ -39,6 +39,9 @@ struct mic_mix {
   /* settings */
   float duck_lin, mic_gain;
   int muted;
+  int game_off;  /* only the mic (a scene is up) */
+  float game_g;  /* smoothed game gain for game_off: 1 -> 0 */
+  float gfade;   /* per-sample smoothing factor for game_g (about 50 ms) */
 
   /* analysis */
   float k;              /* game level inside the mix */
@@ -55,7 +58,10 @@ struct mic_mix {
 
   /* sample offset relative to the counters, re-picked from residual energy */
   int off;
-  double cand_e[NCAND];
+  double cand_e[NCAND];   /* residual energy per candidate offset, this window */
+  double blk_cand[NCAND]; /* ...in the current 10 ms block */
+  double cand_w[NCAND];   /* per-block ratios to the block's best, summed: what the search decides on */
+  int blk_cand_n;
   double win_mix, win_game; /* mix energy and game-in-mix energy over the window */
   int cand_n;
   int bad_wins, good_wins;  /* windows where the subtraction removed little / most of the game */
@@ -135,10 +141,15 @@ void mic_mix_reset(mic_mix_t *m) {
   m->mic_db = -120.0f;
   m->voice_raw = m->hold = 0;
   m->duck = 1.0f;
+  m->game_g = m->game_off ? 0.0f : 1.0f;
+  m->gfade = expf(-1000.0f / (50.0f * SR));
   m->cancel_db = 40.0f;
   m->fallback = 0;
   m->off = 0;
   memset(m->cand_e, 0, sizeof m->cand_e);
+  memset(m->blk_cand, 0, sizeof m->blk_cand);
+  memset(m->cand_w, 0, sizeof m->cand_w);
+  m->blk_cand_n = 0;
   m->win_mix = m->win_game = 0;
   m->cand_n = 0;
   m->bad_wins = m->good_wins = 0;
@@ -154,6 +165,8 @@ void mic_mix_set(mic_mix_t *m, float duck_db, float mic_gain_db, int muted) {
   m->mic_gain = powf(10.0f, mic_gain_db / 20.0f);
   m->muted = muted ? 1 : 0;
 }
+
+void mic_mix_set_game_off(mic_mix_t *m, int off) { m->game_off = off ? 1 : 0; }
 
 void mic_mix_set_timing(mic_mix_t *m, int attack_ms, int hold_ms, int release_ms, float voice_min_db) {
   if (attack_ms < 1) attack_ms = 1;
@@ -221,6 +234,24 @@ static void end_block(mic_mix_t *m) {
   m->blk_n = 0;
 }
 
+/* End of a 10 ms block for the offset search. Each block adds, per candidate,
+ * its residual relative to the block's best: a block where you talk (all
+ * candidates about equal) adds about 1 to each and so can't pull the search
+ * anywhere; a quiet block with the game audible shows clearly which offset
+ * cancels it. Capped so one block can't decide alone. */
+static void fold_block_search(mic_mix_t *m) {
+  const double eps = 1e-10 * BLOCK;
+  double mn = m->blk_cand[0];
+  for (int d = 1; d < NCAND; d++)
+    if (m->blk_cand[d] < mn) mn = m->blk_cand[d];
+  for (int d = 0; d < NCAND; d++) {
+    double w = (m->blk_cand[d] + eps) / (mn + eps);
+    m->cand_w[d] += w > 100.0 ? 100.0 : w;
+    m->blk_cand[d] = 0;
+  }
+  m->blk_cand_n = 0;
+}
+
 int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
   ring_t *g = &m->game, *x = &m->mix;
   if (!g->have || !x->have || !g->len || !x->len) return 0;
@@ -276,11 +307,15 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
         const float *gc = ring_at(g, gi + i + d - SEARCH);
         float rr = xmm - k * 0.5f * (gc[0] + gc[1]);
         m->cand_e[d] += (double)rr * rr;
+        m->blk_cand[d] += (double)rr * rr;
       }
+      if (++m->blk_cand_n == BLOCK) fold_block_search(m);
       if (++m->cand_n >= (m->searched ? SEARCH_FRAMES : SR / 4)) {
-        int best = 0;
-        for (int d = 1; d < NCAND; d++)
-          if (m->cand_e[d] < m->cand_e[best]) best = d;
+        int best = 0, worst = 0;
+        for (int d = 1; d < NCAND; d++) {
+          if (m->cand_w[d] < m->cand_w[best]) best = d;
+          if (m->cand_w[d] > m->cand_w[worst]) worst = d;
+        }
         int nb = best - SEARCH;
         /* Did subtracting remove the game? (mix - best residual) / game energy is
          * about 1 when lined up and about 0 when not, talking or not. Judge only
@@ -297,11 +332,15 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
           if (!m->fallback && m->bad_wins >= 3) m->fallback = 1;  /* about 3 s */
           if (m->fallback && m->good_wins >= 3) m->fallback = 0;
         }
-        /* move only for a clear win, so noise can't make it wander */
+        /* move only for a clear win, so noise can't make it wander; the first
+         * pick needs a window that tells the offsets apart at all (not all
+         * talking or silence) */
         int cur = m->off + SEARCH;
-        if (nb != m->off && (!m->searched || m->cand_e[best] < 0.7 * m->cand_e[cur])) m->off = nb;
-        m->searched = 1;
+        int telling = m->cand_w[worst] >= 1.5 * m->cand_w[best];
+        if (nb != m->off && telling && (!m->searched || m->cand_w[best] < 0.7 * m->cand_w[cur])) m->off = nb;
+        if (telling) m->searched = 1;
         memset(m->cand_e, 0, sizeof m->cand_e);
+        memset(m->cand_w, 0, sizeof m->cand_w);
         m->win_mix = m->win_game = 0;
         m->cand_n = 0;
       }
@@ -316,19 +355,21 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
     if (++m->blk_n == BLOCK) end_block(m);
 
     float l, r;
+    float gt = m->game_off ? 0.0f : 1.0f;
+    m->game_g = gt + (m->game_g - gt) * m->gfade;
     if (m->fallback) { /* can't separate: send the PS5 mix as is (game quieter, no ducking) */
-      l = mx[0];
-      r = mx[1];
+      l = mx[0] * m->game_g; /* game off: no way to keep just the mic, so silence */
+      r = mx[1] * m->game_g;
     } else if (m->muted) {
       m->duck = 1.0f;
-      l = gm[0];
-      r = gm[1];
+      l = gm[0] * m->game_g;
+      r = gm[1] * m->game_g;
     } else {
       float target = (m->voice_raw || m->hold > 0) ? m->duck_lin : 1.0f;
       float c = target < m->duck ? m->att : m->rel;
       m->duck = target + (m->duck - target) * c;
-      l = gm[0] * m->duck + ml * m->mic_gain;
-      r = gm[1] * m->duck + mr * m->mic_gain;
+      l = gm[0] * m->duck * m->game_g + ml * m->mic_gain;
+      r = gm[1] * m->duck * m->game_g + mr * m->mic_gain;
     }
     out[2 * i] = limit(l);
     out[2 * i + 1] = limit(r);

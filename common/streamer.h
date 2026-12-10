@@ -3,6 +3,8 @@
 
 /* Start/stop the PS5 -> RTMP(S) stream in background threads. */
 
+#include "scene_enc.h"
+
 #define STREAMER_MAX_OUT 2
 
 /* One encode goes to every destination; each has its own connection, queue,
@@ -31,6 +33,7 @@ typedef struct {
   int running, connected, tls, paused;
   int brb_manual;   /* button is on */
   int brb_reason;   /* while paused: 1 button, 2 game not in front, 0 capture blocked */
+  char scene[24];   /* while paused: id of the scene on screen ("" = built-in "Be right back") */
   int mic_live;     /* audio comes from the PS5's mic mix right now */
   int mic_ducking;  /* the mic is separated: game at full level, ducked while talking */
   int voice;        /* (ducking) talking right now */
@@ -58,6 +61,15 @@ void streamer_status(streamer_status_t *s);
  * (default on). Both may be set before or during a stream. */
 void streamer_set_brb(int on);
 void streamer_set_auto_brb(int on);
+
+/* Scenes: what is shown instead of the game, per reason. Each slot holds a
+ * clip (NULL = the built-in "Be right back" clip) and what viewers hear while
+ * it is up. The streamer takes ownership of clip and frees the one it
+ * replaces; safe to call at any time, also while that clip is on screen
+ * (the switch happens on the next frame, starting on the clip's keyframe). */
+enum { STREAMER_SLOT_MANUAL, STREAMER_SLOT_AWAY, STREAMER_SLOT_BLOCKED, STREAMER_SLOTS };
+enum { SCENE_AUDIO_SILENT, SCENE_AUDIO_GAME, SCENE_AUDIO_MIC };
+void streamer_set_scene(int slot, scene_clip_t *clip, int audio, const char *id);
 
 /* Mic: include the PS5's mic mix (its clip audio, profile 0, needs the PS5's
  * "Include Your Mic's Audio" setting) instead of game audio only (profile 5).

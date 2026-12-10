@@ -78,6 +78,25 @@ body.chatmode main{padding:0;max-width:none}
 .cat img{width:36px;height:48px;border-radius:4px;background:var(--line)}
 ol{padding-left:20px;margin:6px 0}li{margin:4px 0}
 a{color:#bf94ff}
+/* scenes */
+.scenebar{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-bottom:10px}
+.tile{background:var(--bg);border:2px solid var(--line);border-radius:10px;padding:0;color:var(--text);font:inherit;font-size:12px;font-weight:600;cursor:pointer;overflow:hidden;text-align:left}
+.tile .im{aspect-ratio:16/9;background:#000 center/cover no-repeat;display:flex;align-items:center;justify-content:center;font-size:20px;color:var(--dim)}
+.tile .nm{padding:4px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.on{border-color:var(--acc)}.tile.auto{border-color:var(--warn)}
+.srow{display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.srow img{width:96px;aspect-ratio:16/9;border-radius:6px;background:#000;object-fit:cover}
+.srow .t{flex:1;min-width:0}.srow .t b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rule{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#editor{position:fixed;inset:0;background:var(--bg);z-index:10;display:none;overflow-y:auto}
+#editor.on{display:block}
+#editor .bar{position:sticky;top:0;z-index:2;display:flex;gap:8px;align-items:center;padding:10px 14px;background:var(--bg);border-bottom:1px solid var(--line)}
+#editor .bar h2{flex:1;margin:0;font-size:16px}
+#edcanvas{width:100%;aspect-ratio:16/9;display:block;border-radius:8px;background:#000;touch-action:none;cursor:move}
+.tpl{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}.tpl button{white-space:nowrap;font-size:13px;padding:8px 10px}
+.colors{display:flex;gap:8px;align-items:center}.colors input[type=color]{width:48px;height:38px;padding:2px}
+.layers{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}.layers button{font-size:13px;padding:6px 10px;max-width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.layers button.on{background:var(--acc)}
 </style>
 </head>
 <body>
@@ -95,7 +114,9 @@ a{color:#bf94ff}
     <div class="row" style="margin-bottom:10px">
       <button id="go" class="b pri big">Go live</button>
     </div>
-    <button id="brb" class="b big" style="margin-bottom:8px">Be right back</button>
+    <div id="scenewrap" style="display:none">
+      <div class="scenebar" id="scenebar"></div>
+    </div>
     <button id="mute" class="b big" style="margin-bottom:8px;display:none">Mute mic</button>
     <div class="microw" id="microw" style="display:none"><span class="micdot" id="micdot"></span><span id="micword">mic</span><span class="micmeter"><i id="micbar"></i><b id="micthr" title="talk threshold"></b></span></div>
     <div class="muted" id="streamline">Not streaming.</div>
@@ -243,6 +264,26 @@ a{color:#bf94ff}
     <div class="muted" style="margin-top:6px">Only needed if your PS5's DNS blocks YouTube (common with Y2JB, whether set on the console, in a DNS payload like nanoDNS, or on your network), which also blocks streaming to it. Enter a DNS server that doesn't block YouTube: a public one such as 1.1.1.1 or 8.8.8.8, or your router's address. Only the streaming server's address is looked up there; the rest of the console, including the YouTube app, keeps its DNS, so the jailbreak stays protected.</div>
   </div>
   <div class="card">
+    <h2>Scenes</h2>
+    <div class="muted">Full-screen pictures viewers see instead of the game: <i>Starting soon</i>, <i>Be right back</i>, an ending screen, or anything you like. Switch to them from the Stream tab.</div>
+    <div id="scenelist" style="margin-top:6px"></div>
+    <button id="newscene" class="b pri" style="margin-top:10px">New scene</button>
+    <h2 style="margin-top:16px">When to show them</h2>
+    <label for="r_away">When I leave the game (Home screen, other apps)</label>
+    <select id="r_away"></select>
+    <label for="r_blocked">When the game blocks capture (protected scenes)</label>
+    <select id="r_blocked"></select>
+    <label for="r_start">When the stream starts</label>
+    <div class="rule"><select id="r_start"></select><select id="r_startmin">
+      <option value="0">until I switch to the game</option><option value="1">for 1 minute</option><option value="2">for 2 minutes</option>
+      <option value="5">for 5 minutes</option><option value="10">for 10 minutes</option><option value="15">for 15 minutes</option></select></div>
+    <label for="r_end">When I stop the stream, first show</label>
+    <div class="rule"><select id="r_end"></select><select id="r_ends">
+      <option value="5">for 5 seconds</option><option value="10">for 10 seconds</option><option value="15">for 15 seconds</option>
+      <option value="30">for 30 seconds</option><option value="60">for 1 minute</option></select></div>
+    <div class="muted" style="margin-top:6px">While the end scene is up, tapping Stop again ends the stream right away.</div>
+  </div>
+  <div class="card">
     <h2>Quality</h2>
     <label for="bitrate">Video bitrate</label>
     <select id="bitrate"><option value="6000">6 Mbps (best, 1080p60)</option><option value="4500">4.5 Mbps</option><option value="3000">3 Mbps (weak upload)</option></select>
@@ -252,7 +293,6 @@ a{color:#bf94ff}
       <option value="rtmp://ingest.global-contribute.live-video.net/app">Automatic, plain (RTMP, port 1935)</option>
     </select>
     <div class="toggle"><span>Test mode (Twitch bandwidth test, not public)</span><input type="checkbox" id="testmode"></div>
-    <div class="toggle"><span>Show "Be right back" when I leave the game (Home screen, other apps)</span><input type="checkbox" id="autobrb"></div>
     <div class="muted">Changes save right away.</div>
   </div>
   <div class="card">
@@ -287,6 +327,54 @@ a{color:#bf94ff}
   </div>
   <button class="b big" id="shcancel" style="margin-top:8px">Cancel</button>
 </div></div>
+<div id="editor">
+  <div class="bar"><button id="edcancel" class="b">Cancel</button><h2 id="edtitle">New scene</h2><button id="edsave" class="b pri">Save</button></div>
+  <main style="padding-top:10px">
+    <canvas id="edcanvas" width="1920" height="1080"></canvas>
+    <div class="muted" style="margin:4px 0 8px">Drag text to move it. This is exactly what viewers see.</div>
+    <div class="card">
+      <h2>Start from</h2>
+      <div class="tpl" id="edtpl"></div>
+      <label for="edname">Name</label>
+      <input id="edname" maxlength="40" placeholder="e.g. Starting soon">
+      <label for="edaudio">While it's on screen, viewers hear</label>
+      <select id="edaudio">
+        <option value="silent">Nothing</option>
+        <option value="mic">Only my mic (the game is muted)</option>
+        <option value="game">The game (and my mic)</option>
+      </select>
+      <div class="muted" style="margin-top:4px">"Only my mic" needs the mic on (Setup &rarr; Microphone); without it viewers hear nothing.</div>
+    </div>
+    <div class="card">
+      <h2>Background</h2>
+      <div class="row"><button class="b" data-bgm="solid">Color</button><button class="b" data-bgm="gradient">Gradient</button><button class="b" id="edphotobtn">Photo&hellip;</button>
+        <input type="file" id="edphoto" accept="image/*" style="display:none"></div>
+      <div class="colors" style="margin-top:8px"><input type="color" id="edc1"><input type="color" id="edc2"><span class="muted" id="edcnote"></span></div>
+      <div id="edgrad"><label for="edangle">Gradient angle: <b id="edanglev"></b></label><input type="range" id="edangle" min="0" max="360" step="15"></div>
+      <div id="edphotoopts" style="display:none"><label for="eddim">Darken the photo: <b id="eddimv"></b></label><input type="range" id="eddim" min="0" max="0.8" step="0.05">
+        <button class="b" id="edrmphoto" style="margin-top:8px">Remove photo</button></div>
+    </div>
+    <div class="card">
+      <h2>Text</h2>
+      <div class="layers" id="edlayers"></div>
+      <button class="b" id="edaddtext">Add text</button>
+      <div id="edtext" style="display:none">
+        <label for="edt">Text</label>
+        <textarea id="edt" rows="2" maxlength="200"></textarea>
+        <label for="edsize">Size: <b id="edsizev"></b></label>
+        <input type="range" id="edsize" min="24" max="300" step="2">
+        <div class="row" style="margin-top:8px">
+          <input type="color" id="edtc" style="width:48px;height:38px;padding:2px">
+          <select id="edfont" style="flex:1;width:auto"><option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option><option value="rounded">Rounded</option></select>
+        </div>
+        <div class="toggle"><span>Bold</span><input type="checkbox" id="edbold"></div>
+        <div class="toggle"><span>Shadow</span><input type="checkbox" id="edshadow"></div>
+        <div class="row"><button class="b" id="edcenter">Center</button><button class="b red" id="eddeltext">Delete text</button></div>
+      </div>
+    </div>
+    <button id="eddelete" class="b red big" style="display:none;margin-bottom:20px">Delete this scene</button>
+  </main>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -321,10 +409,10 @@ async function refresh(){
   const missing=[];if(se.twitch_on&&!tw.key_set)missing.push('Twitch');if(se.youtube_on&&!yt.key_set)missing.push('YouTube');
   const pill=$('#pill');pill.className='pill';
   if(st.running){pill.textContent=twTest&&!se.youtube_on?'TEST':(st.paused?'PAUSED':(st.connected?'LIVE':'RECONNECTING'));pill.classList.add(twTest&&!se.youtube_on?'test':(st.paused?'paused':'live'))}else pill.textContent='offline';
-  const go=$('#go');go.textContent=st.running?'Stop stream':(!dn.length?'Go live':(twTest&&!se.youtube_on?'Start test stream':'Go live on '+dn.join(' + ')));go.className='b big '+(st.running?'red':'pri');
+  const go=$('#go');go.textContent=st.running?(st.ending_s>=0?'Stop now':'Stop stream'):(!dn.length?'Go live':(twTest&&!se.youtube_on?'Start test stream':'Go live on '+dn.join(' + ')));go.className='b big '+(st.running?'red':'pri');
   const so=st.outputs||[],nm=o=>o.name=='youtube'?'YouTube':o.name=='twitch'?'Twitch':o.name;
   const conn=so.length>1?(so.filter(o=>o.connected).length?('Live on '+so.filter(o=>o.connected).map(nm).join(' + ')+(st.tls?' (encrypted)':'')+(so.some(o=>!o.connected)?'; '+so.filter(o=>!o.connected).map(nm).join(' + ')+' reconnecting…':'')):'Connecting / reconnecting…'):(st.connected?('Connected'+(st.tls?' (encrypted)':'')):'Connecting / reconnecting…');
-  $('#streamline').textContent=st.running?(conn+(st.paused?(' — showing "Be right back"'+(st.brb_reason==1?' (button)':st.brb_reason==2?' (you left the game)':' (capture blocked)')):'')):(!dn.length?'Turn on Twitch or YouTube on the Setup tab.':missing.length?('Add your '+missing.join(' and ')+' stream key on the Setup tab first.'):(twTest?'Not streaming. Twitch is in test mode (not public).':'Not streaming.'));
+  $('#streamline').textContent=st.running?(conn+(st.ending_s>=0?' — showing your end scene, stopping in '+st.ending_s+' s':st.paused?(' — showing "'+sceneName(st.scene)+'"'+(st.brb_reason==1?'':st.brb_reason==2?' (you left the game)':' (capture blocked)')):'')):(!dn.length?'Turn on Twitch or YouTube on the Setup tab.':missing.length?('Add your '+missing.join(' and ')+' stream key on the Setup tab first.'):(twTest?'Not streaming. Twitch is in test mode (not public).':'Not streaming.'));
   if(st.running&&se.mic_on)$('#streamline').textContent+=st.mic_muted?' · mic muted':st.mic_unavailable?' · mic feed unavailable (game audio only)':st.mic_live?' · mic on':' · mic starting…';
   $('#s_up').textContent=st.running?fmt(st.uptime_s):'–';$('#s_fps').textContent=st.running?st.fps.toFixed(1):'–';
   $('#s_kbps').textContent=st.running?(st.kbps/1000).toFixed(1):'–';$('#s_rec').textContent=st.running?st.reconnects:'–';$('#s_drop').textContent=st.running?st.video_dropped:'–';
@@ -354,14 +442,15 @@ async function refresh(){
   $('#clientbox').style.display=tw.logged_in?'none':'block';$('#loginbox').style.display=(!tw.logged_in&&tw.client_id_set)?'block':'none';$('#logout').style.display=tw.logged_in?'inline-block':'none';
   if(!document.activeElement||!['bitrate','ingest','ytingest'].includes(document.activeElement.id)){$('#bitrate').value=String(se.bitrate_kbps);$('#ingest').value=se.ingest;$('#ytingest').value=se.yt_ingest}
   if(document.activeElement!==$('#sdns'))$('#sdns').value=se.stream_dns||'';
-  $('#testmode').checked=se.test_mode;$('#autocat').checked=se.auto_category;$('#autobrb').checked=se.auto_brb;
-  const brb=$('#brb');brb.style.display=st.running?'block':'none';brb.textContent=st.brb_manual?'Back to the game':'Be right back';brb.className='b big '+(st.brb_manual?'pri':'');
+  $('#testmode').checked=se.test_mode;$('#autocat').checked=se.auto_category;
+  renderScenes();
   if(tw.login&&chatChan!==tw.login)startChat(tw.login);
   if(tw.logged_in&&st.running&&se.twitch_on){try{const l=await api('/api/live');$('#s_view').textContent=l.data&&l.data[0]?l.data[0].viewer_count:'–'}catch(e){}}else $('#s_view').textContent='–';
 }
-$('#brb').onclick=async()=>{await act('/api/brb',{on:!(S&&S.stream.brb_manual)});refresh()};
-$('#autobrb').onchange=()=>act('/api/settings',{auto_brb:$('#autobrb').checked},$('#autobrb').checked?'Leaving the game shows Be right back':'Home screen will be shown on stream');
-$('#go').onclick=async()=>{const b=$('#go');b.disabled=true;if(S&&S.stream.running){if(confirm('Stop the stream?'))await act('/api/stream/stop')}else await act('/api/stream/start');b.disabled=false;refresh()};
+$('#go').onclick=async()=>{const b=$('#go');b.disabled=true;const st=S&&S.stream,sc=S&&S.scenes;
+  if(st&&st.running){if(st.ending_s>=0)await act('/api/stream/stop',{now:true});
+    else if(confirm(sc&&sc.rules.end?'Stop the stream? Your end scene shows for '+sc.rules.end_s+' s first.':'Stop the stream?'))await act('/api/stream/stop')}
+  else await act('/api/stream/start');b.disabled=false;refresh()};
 
 /* setup */
 $('#savekey').onclick=async()=>{const k=$('#key').value.trim();if(!k)return;if(await act('/api/streamkey',{key:k}))$('#key').value='';refresh()};
@@ -447,6 +536,156 @@ function startChat(chan){chatChan=chan;if(chatWs)try{chatWs.close()}catch(e){}
   ws.onclose=()=>{if(chatWs===ws){sys('Chat disconnected, reconnecting…');setTimeout(()=>{if(chatWs===ws)startChat(chan)},3000)}}}
 $('#send').onclick=async()=>{const m=$('#say').value.trim();if(!m)return;if(await act('/api/chat/send',{message:m},'Sent'))$('#say').value=''};
 $('#say').onkeydown=e=>{if(e.key=='Enter')$('#send').click()};
+
+/* scenes: buttons on the Stream tab, list + rules on Setup, and the editor */
+const SW=1920,SH=1080;
+function sceneName(id){if(!id||id=='brb')return 'Be right back';const s=S&&S.scenes&&S.scenes.list.find(x=>x.id==id);return s?s.name:id}
+function thumbUrl(s){return '/api/scenes/thumb?id='+s.id+'&v='+s.updated}
+let scenesSig='';
+function renderScenes(){if(!S||!S.scenes)return;const sc=S.scenes,st=S.stream,se=S.settings,list=sc.list;
+  /* Stream tab: Game, built-in BRB, then your scenes */
+  $('#scenewrap').style.display=st.running?'block':'none';
+  const onscreen=st.paused?(st.scene||'brb'):'';
+  const tiles=[{id:'',name:'Game',icon:'&#9654;'},{id:'brb',name:'Be right back',icon:'&#10073;&#10073;'}].concat(list);
+  const sig=JSON.stringify([tiles.map(t=>t.id+t.name+(t.updated||'')),sc.showing,onscreen]);
+  if(sig!==scenesSig){scenesSig=sig;
+    $('#scenebar').innerHTML=tiles.map(t=>{const manual=sc.showing==t.id,auto=!sc.showing&&t.id&&onscreen==t.id;
+      const im=t.updated?'<div class="im" style="background-image:url(\''+thumbUrl(t)+'\')"></div>':'<div class="im">'+t.icon+'</div>';
+      return '<button class="tile'+(manual?' on':auto?' auto':'')+'" data-scene="'+esc(t.id)+'">'+im+'<div class="nm">'+esc(t.name)+(auto?' (auto)':'')+'</div></button>'}).join('');
+    $$('#scenebar [data-scene]').forEach(b=>b.onclick=async()=>{const id=b.dataset.scene;await act('/api/scenes/show',{id},id?'Showing '+sceneName(id):'Back to the game');refresh()})}
+  /* Setup: list */
+  const lsig=JSON.stringify(list);if(lsig!==renderScenes.lsig){renderScenes.lsig=lsig;
+    $('#scenelist').innerHTML=list.length?list.map(s=>'<div class="srow"><img alt="" src="'+thumbUrl(s)+'"><div class="t"><b>'+esc(s.name)+'</b><span class="muted">'+
+      ({silent:'silent',mic:'your mic only',game:'game audio'}[s.audio]||'')+'</span></div><button class="b" data-edit="'+s.id+'">Edit</button></div>').join(''):'<div class="muted">No scenes yet. The built-in "Be right back" is always there.</div>';
+    $$('[data-edit]').forEach(b=>b.onclick=()=>openEditor(b.dataset.edit))}
+  $('#newscene').disabled=list.length>=sc.max;$('#newscene').textContent=list.length>=sc.max?'Scene limit reached ('+sc.max+')':'New scene';
+  /* Setup: rules (left alone while one is being changed) */
+  const opts=(none)=>(none?'<option value="">'+esc(none)+'</option>':'')+'<option value="brb">Be right back (built-in)</option>'+list.map(s=>'<option value="'+s.id+'">'+esc(s.name)+'</option>').join('');
+  const r=sc.rules,set=(id,html,val)=>{const el=$('#'+id);if(document.activeElement===el)return;if(el._h!==html){el.innerHTML=html;el._h=html}el.value=val};
+  set('r_away',opts('Nothing: viewers see the Home screen'),se.auto_brb?r.away:'');
+  set('r_blocked',opts(''),r.blocked);
+  set('r_start',opts('Nothing: start on the game'),r.start);
+  set('r_end',opts('Nothing: stop right away'),r.end);
+  const sel=(id,v,lab)=>{const el=$('#'+id);if(document.activeElement===el)return;if(![...el.options].some(o=>o.value==v)){const o=document.createElement('option');o.value=v;o.textContent=lab;el.appendChild(o)}el.value=v};
+  sel('r_startmin',String(r.start_min),'for '+r.start_min+' minutes');
+  sel('r_ends',String(r.end_s),'for '+r.end_s+' seconds');
+  $('#r_startmin').disabled=!r.start;$('#r_ends').disabled=!r.end}
+async function saveRules(body,msg){await act('/api/scenes/rules',body,msg);refresh()}
+$('#r_away').onchange=async()=>{const v=$('#r_away').value;await act('/api/settings',{auto_brb:!!v});if(v)await saveRules({away:v},'Leaving the game shows '+sceneName(v));else{toast('Home screen will be shown on stream');refresh()}};
+$('#r_blocked').onchange=()=>saveRules({blocked:$('#r_blocked').value},'Saved');
+$('#r_start').onchange=()=>saveRules({start:$('#r_start').value},'Saved');
+$('#r_startmin').onchange=()=>saveRules({start_min:+$('#r_startmin').value},'Saved');
+$('#r_end').onchange=()=>saveRules({end:$('#r_end').value},'Saved');
+$('#r_ends').onchange=()=>saveRules({end_s:+$('#r_ends').value},'Saved');
+
+/* ---- editor ---- */
+const FONTS={sans:'system-ui,-apple-system,Segoe UI,Roboto,sans-serif',serif:'Georgia,"Times New Roman",serif',mono:'ui-monospace,Menlo,Consolas,monospace',rounded:'ui-rounded,"SF Pro Rounded","Arial Rounded MT Bold",system-ui,sans-serif'};
+const TPL={
+  'Starting soon':{audio:'mic',bg:{mode:'gradient',c1:'#1b1030',c2:'#9147ff',angle:135,dim:0.3},texts:[{t:'Starting soon',y:480,size:150,bold:true},{t:"Grab a drink, we'll be live in a moment",y:640,size:50,color:'#e2dcf5',bold:false}]},
+  'Be right back':{audio:'silent',bg:{mode:'solid',c1:'#18181f',c2:'#2a2a35',angle:90,dim:0.4},texts:[{t:'Be right back',y:490,size:140,bold:true},{t:'Stream paused',y:620,size:48,color:'#a8a8b8',bold:false}]},
+  'Ending':{audio:'mic',bg:{mode:'gradient',c1:'#0b2b3a',c2:'#1f8a70',angle:45,dim:0.3},texts:[{t:'Thanks for watching!',y:480,size:130,bold:true},{t:'See you next stream',y:620,size:52,color:'#d6f2ea',bold:false}]},
+  'Technical difficulties':{audio:'silent',bg:{mode:'solid',c1:'#2a1212',c2:'#5a1d1d',angle:90,dim:0.4},texts:[{t:'Technical difficulties',y:490,size:120,bold:true},{t:"Hang tight, we'll be right back",y:620,size:50,color:'#f2d6d6',bold:false}]},
+  'Blank':{audio:'silent',bg:{mode:'solid',c1:'#0e0e12',c2:'#2a2a35',angle:90,dim:0.4},texts:[{t:'Your text',y:540,size:120,bold:true}]}};
+let ED=null;
+const ecv=$('#edcanvas'),ectx=ecv.getContext('2d');
+function newText(o){return Object.assign({t:'Text',x:SW/2,y:SH/2,size:100,color:'#ffffff',font:'sans',bold:true,shadow:true},o||{})}
+function applyTpl(name){const t=TPL[name];ED.layers={bg:Object.assign({},t.bg),texts:t.texts.map(x=>newText(x))};ED.audio=t.audio;
+  if(!ED.id||!$('#edname').value||ED.tplName===$('#edname').value){$('#edname').value=name=='Blank'?'':name;ED.tplName=$('#edname').value}
+  ED.sel=0;syncEd()}
+function drawScene(ctx,L,photo){ctx.save();ctx.shadowColor='transparent';
+  if(photo){ctx.drawImage(photo,0,0,SW,SH);if(L.bg.dim>0){ctx.fillStyle='rgba(0,0,0,'+L.bg.dim+')';ctx.fillRect(0,0,SW,SH)}}
+  else if(L.bg.mode=='gradient'){const a=L.bg.angle*Math.PI/180,rr=Math.hypot(SW,SH)/2,dx=Math.cos(a)*rr,dy=Math.sin(a)*rr;
+    const g=ctx.createLinearGradient(SW/2-dx,SH/2-dy,SW/2+dx,SH/2+dy);g.addColorStop(0,L.bg.c1);g.addColorStop(1,L.bg.c2);ctx.fillStyle=g;ctx.fillRect(0,0,SW,SH)}
+  else{ctx.fillStyle=L.bg.c1;ctx.fillRect(0,0,SW,SH)}
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  L.texts.forEach(t=>{ctx.font=(t.bold?'700 ':'400 ')+t.size+'px '+(FONTS[t.font]||FONTS.sans);
+    if(t.shadow){ctx.shadowColor='rgba(0,0,0,.55)';ctx.shadowBlur=t.size*.12;ctx.shadowOffsetY=t.size*.04}else ctx.shadowColor='transparent';
+    ctx.fillStyle=t.color;const ls=t.t.split('\n');ls.forEach((ln,i)=>ctx.fillText(ln,t.x,t.y+(i-(ls.length-1)/2)*t.size*1.15))});
+  ctx.restore()}
+function textBox(t){ectx.save();ectx.font=(t.bold?'700 ':'400 ')+t.size+'px '+(FONTS[t.font]||FONTS.sans);const ls=t.t.split('\n');
+  const w=Math.max(40,...ls.map(l=>ectx.measureText(l).width)),h=t.size*1.15*ls.length;ectx.restore();return{x:t.x-w/2-12,y:t.y-h/2-8,w:w+24,h:h+16}}
+function drawEd(){drawScene(ectx,ED.layers,ED.photo);const t=ED.layers.texts[ED.sel];if(t){const b=textBox(t);ectx.save();ectx.strokeStyle='#9147ff';ectx.lineWidth=4;ectx.setLineDash([16,10]);ectx.strokeRect(b.x,b.y,b.w,b.h);ectx.restore()}}
+function syncEd(){const L=ED.layers,bg=L.bg,t=L.texts[ED.sel];
+  $('#edaudio').value=ED.audio;$('#edc1').value=bg.c1;$('#edc2').value=bg.c2;$('#edangle').value=bg.angle;$('#edanglev').textContent=bg.angle+'°';
+  $('#eddim').value=bg.dim;$('#eddimv').textContent=Math.round(bg.dim*100)+'%';
+  $('#edc2').style.display=!ED.photo&&bg.mode=='gradient'?'':'none';$('#edc1').style.display=ED.photo?'none':'';$('#edgrad').style.display=!ED.photo&&bg.mode=='gradient'?'':'none';
+  $('#edphotoopts').style.display=ED.photo?'':'none';$('#edcnote').textContent=ED.photo?'Using your photo':'';
+  $$('[data-bgm]').forEach(b=>b.classList.toggle('pri',!ED.photo&&b.dataset.bgm==bg.mode));$('#edphotobtn').classList.toggle('pri',!!ED.photo);
+  $('#edlayers').innerHTML=L.texts.map((x,i)=>'<button class="b'+(i==ED.sel?' on':'')+'" data-layer="'+i+'">'+esc(x.t.split('\n')[0]||'(empty)')+'</button>').join('');
+  $$('[data-layer]').forEach(b=>b.onclick=()=>{ED.sel=+b.dataset.layer;syncEd()});
+  $('#edtext').style.display=t?'':'none';
+  if(t){if(document.activeElement!==$('#edt'))$('#edt').value=t.t;$('#edsize').value=t.size;$('#edsizev').textContent=t.size+' px';$('#edtc').value=t.color;$('#edfont').value=t.font;$('#edbold').checked=t.bold;$('#edshadow').checked=t.shadow}
+  drawEd()}
+$('#edtpl').innerHTML=Object.keys(TPL).map(k=>'<button class="b" data-tpl="'+esc(k)+'">'+esc(k)+'</button>').join('');
+$$('[data-tpl]').forEach(b=>b.onclick=()=>{if(ED.layers.texts.length&&ED.dirty&&!confirm('Replace your design with the "'+b.dataset.tpl+'" template?'))return;
+  if(ED.photo){ED.photo=null;ED.photoBlob=null;ED.photoRemoved=true}applyTpl(b.dataset.tpl);ED.dirty=false});
+const edSel=()=>ED.layers.texts[ED.sel];
+function edSet(f){f();ED.dirty=true;syncEd()}
+$('#edaudio').onchange=()=>{ED.audio=$('#edaudio').value};
+$('#edc1').oninput=()=>edSet(()=>ED.layers.bg.c1=$('#edc1').value);
+$('#edc2').oninput=()=>edSet(()=>ED.layers.bg.c2=$('#edc2').value);
+$('#edangle').oninput=()=>edSet(()=>ED.layers.bg.angle=+$('#edangle').value);
+$('#eddim').oninput=()=>edSet(()=>ED.layers.bg.dim=+$('#eddim').value);
+$$('[data-bgm]').forEach(b=>b.onclick=()=>edSet(()=>{ED.layers.bg.mode=b.dataset.bgm;if(ED.photo){ED.photo=null;ED.photoBlob=null;ED.photoRemoved=true}}));
+$('#edrmphoto').onclick=()=>edSet(()=>{ED.photo=null;ED.photoBlob=null;ED.photoRemoved=true});
+$('#edphotobtn').onclick=()=>$('#edphoto').click();
+$('#edphoto').onchange=async()=>{const f=$('#edphoto').files[0];$('#edphoto').value='';if(!f)return;
+  try{const img=await loadImg(URL.createObjectURL(f));
+    /* crop to fill 16:9 once, so the saved photo is exactly what the scene shows */
+    const c=document.createElement('canvas');c.width=SW;c.height=SH;const x=c.getContext('2d'),k=Math.max(SW/img.naturalWidth,SH/img.naturalHeight);
+    const w=img.naturalWidth*k,h=img.naturalHeight*k;x.drawImage(img,(SW-w)/2,(SH-h)/2,w,h);URL.revokeObjectURL(img.src);
+    ED.photoBlob=await new Promise(r=>c.toBlob(r,'image/jpeg',0.88));ED.photo=await loadImg(URL.createObjectURL(ED.photoBlob));ED.photoRemoved=false;ED.dirty=true;syncEd()}
+  catch(e){toast("Couldn't open that picture")}};
+function loadImg(src){return new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=src})}
+$('#edaddtext').onclick=()=>edSet(()=>{ED.layers.texts.push(newText({t:'Text',y:SH/2+(ED.layers.texts.length%3)*120}));ED.sel=ED.layers.texts.length-1});
+$('#edt').oninput=()=>{const t=edSel();if(t)edSet(()=>t.t=$('#edt').value)};
+$('#edsize').oninput=()=>{const t=edSel();if(t)edSet(()=>t.size=+$('#edsize').value)};
+$('#edtc').oninput=()=>{const t=edSel();if(t)edSet(()=>t.color=$('#edtc').value)};
+$('#edfont').onchange=()=>{const t=edSel();if(t)edSet(()=>t.font=$('#edfont').value)};
+$('#edbold').onchange=()=>{const t=edSel();if(t)edSet(()=>t.bold=$('#edbold').checked)};
+$('#edshadow').onchange=()=>{const t=edSel();if(t)edSet(()=>t.shadow=$('#edshadow').checked)};
+$('#edcenter').onclick=()=>{const t=edSel();if(t)edSet(()=>t.x=SW/2)};
+$('#eddeltext').onclick=()=>edSet(()=>{ED.layers.texts.splice(ED.sel,1);ED.sel=Math.max(0,ED.sel-1)});
+/* drag text on the canvas */
+let drag=null;
+function cpos(e){const r=ecv.getBoundingClientRect();return{x:(e.clientX-r.left)*SW/r.width,y:(e.clientY-r.top)*SH/r.height}}
+ecv.onpointerdown=e=>{const p=cpos(e),T=ED.layers.texts;for(let i=T.length-1;i>=0;i--){const b=textBox(T[i]);if(p.x>=b.x&&p.x<=b.x+b.w&&p.y>=b.y&&p.y<=b.y+b.h){ED.sel=i;drag={dx:p.x-T[i].x,dy:p.y-T[i].y};ecv.setPointerCapture(e.pointerId);syncEd();return}}};
+ecv.onpointermove=e=>{if(!drag)return;const t=edSel(),p=cpos(e);let x=Math.round(p.x-drag.dx),y=Math.round(p.y-drag.dy);
+  if(Math.abs(x-SW/2)<24)x=SW/2;if(Math.abs(y-SH/2)<24)y=SH/2;t.x=Math.max(0,Math.min(SW,x));t.y=Math.max(0,Math.min(SH,y));ED.dirty=true;drawEd()};
+ecv.onpointerup=ecv.onpointercancel=()=>{drag=null};
+async function openEditor(id){ED={id:id||'',audio:'silent',layers:null,photo:null,photoBlob:null,photoRemoved:false,sel:0,dirty:false,tplName:''};
+  $('#edname').value='';$('#edtitle').textContent=id?'Edit scene':'New scene';$('#eddelete').style.display=id?'':'none';
+  if(id){try{const m=await api('/api/scenes/get?id='+id);ED.audio=m.audio||'silent';$('#edname').value=m.name||'';
+      ED.layers=m.layers&&m.layers.bg?m.layers:null;if(m.has_bg){try{ED.photo=await loadImg('/api/scenes/bg?id='+id+'&v='+m.updated)}catch(e){}}}
+    catch(e){toast(e.message);return}}
+  if(!ED.layers){const keep=ED.photo;applyTpl(id?'Blank':'Starting soon');ED.photo=keep}
+  $('#editor').classList.add('on');document.body.style.overflow='hidden';syncEd()}
+function closeEditor(){$('#editor').classList.remove('on');document.body.style.overflow='';ED=null}
+$('#newscene').onclick=()=>{const used=(S.scenes.list||[]).map(s=>s.id);for(let i=1;i<=S.scenes.max;i++)if(!used.includes('s'+i)){openEditor('');ED.newId='s'+i;return}};
+$('#edcancel').onclick=()=>{if(ED.dirty&&!confirm('Discard your changes?'))return;closeEditor()};
+$('#eddelete').onclick=async()=>{if(!confirm('Delete "'+($('#edname').value||ED.id)+'"? This can\'t be undone.'))return;if(await act('/api/scenes/delete',{id:ED.id}))closeEditor();refresh()};
+/* RGBA -> I420, BT.709 limited range (what the PS5's video uses) */
+function toI420(d){const y=new Uint8Array(SW*SH*3/2),U=SW*SH,V=U+U/4;
+  for(let i=0,p=0;i<SW*SH;i++,p+=4)y[i]=16+((46.742*d[p]+157.243*d[p+1]+15.874*d[p+2])>>8);
+  for(let r=0;r<SH;r+=2)for(let c=0;c<SW;c+=2){const a=(r*SW+c)*4,b=a+SW*4;
+    const R=(d[a]+d[a+4]+d[b]+d[b+4])/4,G=(d[a+1]+d[a+5]+d[b+1]+d[b+5])/4,B=(d[a+2]+d[a+6]+d[b+2]+d[b+6])/4,o=(r>>1)*(SW>>1)+(c>>1);
+    y[U+o]=Math.max(16,Math.min(240,Math.round(128-0.10067*R-0.33855*G+0.43922*B)));y[V+o]=Math.max(16,Math.min(240,Math.round(128+0.43922*R-0.39899*G-0.04023*B)))}
+  return y}
+async function upload(id,kind,bytes,prog){const n=bytes.length,CH=65536;for(let off=0;off<n;off+=CH){
+  const r=await fetch('/api/scenes/part?id='+id+'&kind='+kind+'&off='+off,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:bytes.subarray(off,Math.min(n,off+CH))});
+  if(!r.ok){let m='upload failed';try{m=(await r.json()).message}catch(e){}throw new Error(m)}if(prog)prog(Math.min(n,off+CH)/n)}}
+$('#edsave').onclick=async()=>{const b=$('#edsave'),id=ED.id||ED.newId;if(!id)return;b.disabled=true;
+  try{const c=document.createElement('canvas');c.width=SW;c.height=SH;const x=c.getContext('2d');drawScene(x,ED.layers,ED.photo);
+    const yuv=toI420(x.getImageData(0,0,SW,SH).data);
+    const t=document.createElement('canvas');t.width=320;t.height=180;t.getContext('2d').drawImage(c,0,0,320,180);
+    const thumb=new Uint8Array(await (await new Promise(r=>t.toBlob(r,'image/jpeg',0.8))).arrayBuffer());
+    await upload(id,'yuv',yuv,p=>b.textContent='Uploading '+Math.round(p*100)+'%');
+    await upload(id,'thumb',thumb);
+    if(ED.photoBlob)await upload(id,'bg',new Uint8Array(await ED.photoBlob.arrayBuffer()));
+    b.textContent='Encoding…';
+    const j=await api('/api/scenes/save',{id,name:$('#edname').value.trim(),audio:ED.audio,layers:ED.layers,bg:ED.photoBlob?'new':ED.photoRemoved?'none':'keep'});
+    toast(j.message||'Saved');closeEditor();refresh()}
+  catch(e){toast(e.message)}finally{b.disabled=false;b.textContent='Save'}};
 
 refresh();setInterval(refresh,3000);
 </script>

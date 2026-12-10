@@ -2,6 +2,7 @@
 #define NDEBUG /* minih264 asserts off: keeps the payload free of a new __assert import */
 #define MINIH264_IMPLEMENTATION
 #define MINIH264_ASSUME_SSE2 1   /* skip the cpuid instruction (see third_party/minih264/SOURCE) */
+#define MINIH264_VUI_BT709 1     /* colour info like the PS5's video (see SOURCE) */
 #define H264E_SVC_API 0
 #define H264E_MAX_THREADS 0
 #define H264E_ENABLE_DENOISE 0
@@ -91,7 +92,10 @@ static int encode_at(const uint8_t *i420, int w, int h, int qp, int frames, scen
     memset(&rp, 0, sizeof rp);
     rp.encode_speed = 5; /* balanced */
     rp.frame_type = f == 0 ? H264E_FRAME_TYPE_KEY : H264E_FRAME_TYPE_P;
-    rp.qp_min = rp.qp_max = qp;
+    /* P frames at the coarsest quantizer: the picture doesn't change, so
+     * they come out as "skip" frames instead of slowly refining the
+     * keyframe (which costs bits and makes the quality pulse every loop). */
+    rp.qp_min = rp.qp_max = f == 0 ? qp : 51;
     rp.desired_frame_bytes = 4 * 1024 * 1024; /* fixed qp: no rate control */
     uint8_t *coded = NULL;
     int n = 0;

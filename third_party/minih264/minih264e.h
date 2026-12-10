@@ -8928,7 +8928,27 @@ static void encode_sps(h264e_enc_t *enc, int profile_idc)
         UE(0);                                          // frame_crop_top_offset
         UE((enc->frame.h - enc->param.height) >> 1);    // frame_crop_bottom_offset
     }
+#ifdef MINIH264_VUI_BT709
+    /* ps5-twitch: say the picture is BT.709, limited range, like the PS5's own video */
+    U1(1);      // vui_parameters_present_flag
+    U1(0);      // aspect_ratio_info_present_flag
+    U1(0);      // overscan_info_present_flag
+    U1(1);      // video_signal_type_present_flag
+    U(3, 5);    // video_format: unspecified
+    U1(0);      // video_full_range_flag: limited (16-235)
+    U1(1);      // colour_description_present_flag
+    U(8, 1);    // colour_primaries: BT.709
+    U(8, 1);    // transfer_characteristics: BT.709
+    U(8, 1);    // matrix_coefficients: BT.709
+    U1(0);      // chroma_loc_info_present_flag
+    U1(0);      // timing_info_present_flag
+    U1(0);      // nal_hrd_parameters_present_flag
+    U1(0);      // vcl_hrd_parameters_present_flag
+    U1(0);      // pic_struct_present_flag
+    U1(0);      // bitstream_restriction_flag
+#else
     U1(0);      // vui_parameters_present_flag
+#endif
 
 #if H264E_SVC_API
     if(profile_idc == SCALABLE_BASELINE)

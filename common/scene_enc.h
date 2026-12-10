@@ -24,7 +24,8 @@ typedef struct {
   int key_bytes;   /* size of frame 0 */
 } scene_clip_t;
 
-/* i420: planar Y (w*h), then U and V (w/2 * h/2 each). w and h must be even.
+/* i420: planar Y (w*h), then U and V (w/2 * h/2 each), BT.709 limited range
+ * (Y 16-235), which is what the clip says it is. w and h must be even.
  * Starts at quality qp (lower = sharper, 10..51) and raises it until the
  * keyframe fits SCENE_KEY_TARGET_BYTES (or qp reaches 40).
  * Returns 0, or -1 with a message in err. */

@@ -1,4 +1,7 @@
 minih264 (https://github.com/lieff/minih264), commit 5d2b0058143ae225a7eb9664bba1f7324ab4a098, CC0-1.0.
-Vendored with one change in minih264e.h: CPU_have_SSE2() returns 1 when
-MINIH264_ASSUME_SSE2 is defined, so the payload never runs the cpuid instruction
-(x86-64 always has SSE2).
+Vendored with two changes in minih264e.h, both behind macros that
+common/scene_enc.c defines:
+- MINIH264_ASSUME_SSE2: CPU_have_SSE2() returns 1, so the payload never runs
+  the cpuid instruction (x86-64 always has SSE2).
+- MINIH264_VUI_BT709: the SPS carries VUI colour information (BT.709, limited
+  range), matching the PS5's own video, instead of no VUI.

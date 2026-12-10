@@ -23,9 +23,14 @@ encrypted connection. You control it from your phone's browser.
   controller, the controller's own mic, or a USB headset or mic). The game
   plays at full volume and dips only while you talk; mic volume, how far the
   game dips, and a mute button are on the control page.
-- **"Be right back" screen**: shows automatically when you leave the game
-  (Home screen, other apps) or when a game blocks capture, so viewers never see
-  your menus. There's also a manual button.
+- **Scenes**: full-screen pictures viewers see instead of the game, like
+  OBS scenes. Make your own on your phone (*Starting soon*, *Be right back*,
+  an ending screen, anything) from templates, colors, gradients, your own photo
+  and text, and switch to them with one tap. Choose what viewers hear on each
+  (nothing, only your mic, or the game). Scenes can also show automatically when
+  you leave the game (Home screen, other apps), when a game blocks capture,
+  when the stream starts, and for a few seconds before it ends, so viewers
+  never see your menus.
 - **Title and category** (Twitch): set them from the page, or let the category
   follow the game you're playing.
 - **Chat and moderation** (Twitch): read and send chat; delete messages, time
@@ -167,13 +172,41 @@ panels promoting it.
 
 | Tab | What you can do |
 |---|---|
-| **Stream** | Go live and stop; "Be right back" on/off; mic mute; health stats; what's playing |
+| **Stream** | Go live and stop; switch between the game and your scenes; mic mute; health stats; what's playing |
 | **Channel** | Stream title, category search, auto-category on/off, stream markers |
 | **Chat** | Live chat with badges. Tap a message to delete it, time the user out, or ban them |
 | **Mod** | Chat modes (slow, followers-only, subscribers-only, emote-only, unique messages), clear chat, raids, shoutouts, unban, who's in chat |
-| **Setup** | Where to stream (Twitch, YouTube or both), stream keys, Twitch login, mic, video bitrate, servers, test mode, automatic "Be right back" |
+| **Setup** | Where to stream (Twitch, YouTube or both), stream keys, Twitch login, mic, scenes and when they show, video bitrate, servers, test mode |
 
 Settings save as soon as you change them and are kept across restarts.
+
+### Scenes
+
+Make scenes in **Setup → Scenes → New scene**:
+
+1. Start from a template (*Starting soon*, *Be right back*, *Ending*,
+   *Technical difficulties*, or blank) and give it a name.
+2. Pick a background: a color, a gradient, or a photo from your phone
+   (cropped to 16:9; you can darken it so text stands out).
+3. Edit the text: type it, drag it around on the picture, and change its
+   size, color, font, bold and shadow. Add as many lines as you like.
+4. Choose what viewers hear while it's up: **nothing**, **only your mic**
+   (the game is removed; needs the mic on), or **the game** (and your mic).
+5. Save. The page draws the picture and uploads it, and the PS5 turns it
+   into video once, which takes about a second.
+
+You can have up to 8 scenes, plus the built-in *Be right back*. On the
+**Stream** tab, tap a scene to show it and **Game** to go back. Under
+**When to show them** you choose which scene shows:
+
+- when you leave the game (Home screen, other apps), or nothing, so viewers see the Home screen;
+- when a game blocks capture;
+- when the stream starts, either until you tap Game or for a set time;
+- when you stop the stream, for a few seconds before it ends. Tap **Stop now** to end it at once.
+
+Scenes are always full screen: the PS5 hands over the game as finished video,
+so text or pictures can't be drawn on top of gameplay. A scene uses very little
+bandwidth, about 0.1–1.5 Mbps depending on how detailed the picture is.
 
 ### Quality
 
@@ -287,10 +320,12 @@ faac for your PC, which the tests in `tools/host_*.c` use.
 | Path | What it is |
 |---|---|
 | `twitch-ng/` | The daemon (`main.c`) and the control page (`web/index.html`, embedded at build time) |
-| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS (one connection per destination), TLS, Twitch API, encrypted vault, game and focus detection, HTTP server, mic separation and ducking (`mic_mix.c`), DNS fallback (`net_resolve.c`) |
-| `assets/` | The "Be right back" clip |
-| `tools/` | Dependency script, page embedder, clip generator, PC-side tests (`host_rtmp_test.c` can send to one or two destinations) |
+| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS (one connection per destination), TLS, Twitch API, encrypted vault, game and focus detection, HTTP server, mic separation and ducking (`mic_mix.c`), DNS fallback (`net_resolve.c`), scene clip encoder (`scene_enc.c`) |
+| `twitch-ng/scenes.c` | Custom scenes: storage, upload, rules (files in `/data/twitch-ng/scenes/`) |
+| `assets/` | The built-in "Be right back" clip |
+| `tools/` | Dependency script, page embedder, clip generator, PC-side tests: `host_rtmp_test.c` (one or two destinations, game/scene switching), `scene_clip.c` (picture to scene clip), `host_daemon/run.sh` (the daemon and control page on a PC with the PS5 parts simulated), `host_streamer/` (the streamer with a simulated capture) |
 | `third_party/cjson/` | cJSON (vendored); faac is fetched by `tools/fetch-deps.sh` |
+| `third_party/minih264/` | minih264 H.264 encoder for scenes (vendored, CC0; see its `SOURCE`) |
 
 ## License
 
