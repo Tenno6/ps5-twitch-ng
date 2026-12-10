@@ -13,11 +13,12 @@
 #define MIX_LAG 256       /* the mix runs this many samples behind the game */
 #define CAP SR            /* ring capacity, frames (1 s) */
 #define BLOCK 480         /* 10 ms analysis blocks */
-#define HOLD_BLOCKS 30    /* keep ducking 300 ms after speech */
-#define ATTACK_S 0.02f
-#define RELEASE_S 0.5f
-#define VOICE_ABOVE_FLOOR_DB 12.0f
-#define VOICE_MIN_DB -60.0f
+#define VOICE_ABOVE_FLOOR_DB 12.0f /* talking = this far above the mic's own background */
+/* defaults (adjustable with mic_mix_set_timing) */
+#define DEF_ATTACK_MS 20
+#define DEF_HOLD_MS 300
+#define DEF_RELEASE_MS 500
+#define DEF_VOICE_MIN_DB -60.0f
 #define SEARCH 4          /* the counters are good to about a sample: try +-4 around them */
 #define NCAND (2 * SEARCH + 1)
 #define SEARCH_FRAMES SR  /* re-pick the best offset every second */
@@ -46,6 +47,8 @@ struct mic_mix {
   float floor_db, mic_db;
   int voice_raw, hold;
   float duck, att, rel;
+  int hold_blocks;      /* keep ducking this many 10 ms blocks after speech */
+  float voice_min_db;   /* never call it talking below this level */
   float cancel_db;
   int fallback;
   long resyncs, frames_out;
@@ -107,8 +110,7 @@ mic_mix_t *mic_mix_new(void) {
     return NULL;
   }
   pthread_mutex_init(&m->st_mtx, NULL);
-  m->att = expf(-1.0f / (ATTACK_S * SR));
-  m->rel = expf(-1.0f / (RELEASE_S * SR));
+  mic_mix_set_timing(m, DEF_ATTACK_MS, DEF_HOLD_MS, DEF_RELEASE_MS, DEF_VOICE_MIN_DB);
   mic_mix_set(m, -12.0f, 8.0f, 0);
   mic_mix_reset(m);
   return m;
@@ -153,6 +155,21 @@ void mic_mix_set(mic_mix_t *m, float duck_db, float mic_gain_db, int muted) {
   m->muted = muted ? 1 : 0;
 }
 
+void mic_mix_set_timing(mic_mix_t *m, int attack_ms, int hold_ms, int release_ms, float voice_min_db) {
+  if (attack_ms < 1) attack_ms = 1;
+  if (attack_ms > 1000) attack_ms = 1000;
+  if (hold_ms < 0) hold_ms = 0;
+  if (hold_ms > 5000) hold_ms = 5000;
+  if (release_ms < 10) release_ms = 10;
+  if (release_ms > 5000) release_ms = 5000;
+  if (voice_min_db < -90) voice_min_db = -90;
+  if (voice_min_db > -10) voice_min_db = -10;
+  m->att = expf(-1000.0f / ((float)attack_ms * SR));
+  m->rel = expf(-1000.0f / ((float)release_ms * SR));
+  m->hold_blocks = (hold_ms + 5) / 10;
+  m->voice_min_db = voice_min_db;
+}
+
 void mic_mix_push_game(mic_mix_t *m, uint64_t counter, const float *pcm, int frames) {
   ring_push(m, &m->game, counter, pcm, frames);
 }
@@ -169,6 +186,11 @@ static float limit(float x) {
   return x < 0 ? -y : y;
 }
 
+static float thresh_now(const mic_mix_t *m) {
+  float t = m->floor_db + VOICE_ABOVE_FLOOR_DB;
+  return t < m->voice_min_db ? m->voice_min_db : t;
+}
+
 static float to_db(double energy, int n) { return n ? 10.0f * log10f((float)(energy / n) + 1e-12f) : -120.0f; }
 
 /* End of a 10 ms block: voice decision, game-level estimate, cancellation check. */
@@ -180,9 +202,9 @@ static void end_block(mic_mix_t *m) {
   if (mic_db < m->floor_db) m->floor_db = mic_db;
   else m->floor_db += 0.005f;
   float thresh = m->floor_db + VOICE_ABOVE_FLOOR_DB;
-  if (thresh < VOICE_MIN_DB) thresh = VOICE_MIN_DB;
+  if (thresh < m->voice_min_db) thresh = m->voice_min_db;
   m->voice_raw = mic_db > thresh;
-  if (m->voice_raw) m->hold = HOLD_BLOCKS;
+  if (m->voice_raw) m->hold = m->hold_blocks;
   else if (m->hold > 0) m->hold--;
   m->mic_db = m->voice_raw ? mic_db : m->mic_db * 0.98f + mic_db * 0.02f;
 
@@ -329,6 +351,7 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
   m->st.fallback = m->fallback;
   m->st.resyncs = m->resyncs;
   m->st.offset = m->off;
+  m->st.threshold_db = thresh_now(m);
   m->st.frames_out = m->frames_out;
   pthread_mutex_unlock(&m->st_mtx);
   return n;

@@ -59,6 +59,8 @@ static volatile int g_audio_live_profile = -1;
 static volatile int g_mic_dual;        /* game ducking on: mix and game feeds both open */
 static volatile int g_dual_unavailable;/* game feed wouldn't open beside the mix: plain PS5 mix */
 static volatile float g_duck_db = -12.0f, g_mic_gain_db = 8.0f;
+static volatile int g_attack_ms = 20, g_hold_ms = 300, g_release_ms = 500;
+static volatile float g_voice_min_db = -60.0f;
 static mic_mix_t *g_mx;                /* owned by the audio thread; stats read under g_mx_mtx */
 static pthread_mutex_t g_mx_mtx = PTHREAD_MUTEX_INITIALIZER;
 
@@ -401,6 +403,7 @@ static void *audio_thread(void *arg) {
     if (dual && mx) {
       if (n2 >= 0) consecutive2 = 0;
       mic_mix_set(mx, g_duck_db, g_mic_gain_db, g_mic_muted);
+      mic_mix_set_timing(mx, g_attack_ms, g_hold_ms, g_release_ms, g_voice_min_db);
       mic_mix_push_mix(mx, info_counter(info), pcm, n);
       if (n2 > 0) mic_mix_push_game(mx, info_counter(info2), pcm2, n2);
       int k;
@@ -626,6 +629,7 @@ void streamer_status(streamer_status_t *s) {
     s->mix_fallback = ms.fallback;
     s->mix_cancel_db = ms.cancel_db;
     s->mix_offset = ms.offset;
+    s->mic_threshold_db = ms.threshold_db;
   }
   pthread_mutex_unlock(&g_mx_mtx);
   s->brb_reason = g_paused ? g_brb_reason : 0;
@@ -636,6 +640,12 @@ void streamer_set_mic(int on) { g_mic_on = on ? 1 : 0; }
 void streamer_set_mic_mute(int mute) { g_mic_muted = mute ? 1 : 0; }
 int streamer_mic_muted(void) { return g_mic_muted; }
 int streamer_mic_unavailable(void) { return g_mic_unavailable; }
+void streamer_set_duck_timing(int attack_ms, int hold_ms, int release_ms, float voice_min_db) {
+  g_attack_ms = attack_ms;
+  g_hold_ms = hold_ms;
+  g_release_ms = release_ms;
+  g_voice_min_db = voice_min_db;
+}
 void streamer_set_mic_levels(float duck_db, float mic_gain_db) {
   g_duck_db = duck_db;
   g_mic_gain_db = mic_gain_db;

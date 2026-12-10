@@ -26,6 +26,7 @@ typedef struct {
   int fallback;       /* 1: not lining up, output is the PS5 mix as is */
   long resyncs;       /* counter jumps that restarted the alignment */
   int offset;         /* samples the search moved off the counters' alignment */
+  float threshold_db; /* level the mic must pass to count as talking right now */
   long frames_out;
 } mic_mix_stats_t;
 
@@ -35,6 +36,12 @@ void mic_mix_reset(mic_mix_t *m); /* after a reopen or a gap */
 
 /* duck_db <= 0 (0 = no ducking), mic_gain_db, muted: game only, no ducking. */
 void mic_mix_set(mic_mix_t *m, float duck_db, float mic_gain_db, int muted);
+
+/* Ducking timing and sensitivity (defaults 20 ms, 300 ms, 500 ms, -60 dBFS):
+ * attack = how fast the game dips, hold = how long it stays down after you
+ * stop, release = how fast it comes back; voice_min_db = the quietest level
+ * that counts as talking (the mic must also be 12 dB above its own noise). */
+void mic_mix_set_timing(mic_mix_t *m, int attack_ms, int hold_ms, int release_ms, float voice_min_db);
 
 void mic_mix_push_game(mic_mix_t *m, uint64_t counter, const float *pcm, int frames);
 void mic_mix_push_mix(mic_mix_t *m, uint64_t counter, const float *pcm, int frames);

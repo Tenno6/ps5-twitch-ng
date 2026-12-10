@@ -39,6 +39,7 @@ typedef struct {
   int mix_fallback; /* (ducking) feeds not lining up: sending the plain PS5 mix */
   float mix_cancel_db;
   int mix_offset;
+  float mic_threshold_db; /* (ducking) level the mic must pass to count as talking */
   long uptime_s, frames, reconnects, video_dropped, queue_ms, silence_chunks, audio_errors, pauses;
   double fps, kbps, audio_s;
   char last_error[160];
@@ -67,5 +68,7 @@ int streamer_mic_muted(void);
 int streamer_mic_unavailable(void); /* profile 0 wouldn't open; retrying */
 /* Ducking: game gain while you talk (dB, <= 0; 0 = off) and mic gain (dB). */
 void streamer_set_mic_levels(float duck_db, float mic_gain_db);
+/* Ducking feel: fade down / hold / fade back up (ms), quietest level that counts as talking (dBFS). */
+void streamer_set_duck_timing(int attack_ms, int hold_ms, int release_ms, float voice_min_db);
 
 #endif

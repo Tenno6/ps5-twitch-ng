@@ -39,9 +39,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "6.4-faac-nopreview"
+#define VERSION "6.5-faac-nopreview"
 #else
-#define VERSION "6.4-faac"
+#define VERSION "6.5-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -60,7 +60,27 @@ static struct {
   int mic_on;          /* include the PS5's mic mix (needs its "Include Your Mic's Audio" clip setting) */
   double duck_db;      /* game gain while talking, dB (0 = no ducking) */
   double mic_gain_db;  /* mic level, dB */
-} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, "", 0, -12, 8};
+  int attack_ms, hold_ms, release_ms; /* ducking: fade down, hold after talking, fade back up */
+  double voice_min_db; /* sensitivity: quietest level that counts as talking */
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, "", 0, -12, 8,
+           20, 300, 500, -60};
+
+/* Read one bounded number from a settings object (settings.json or a request). */
+static void num_setting(cJSON *o, const char *name, double lo, double hi, double *dst) {
+  cJSON *x = cJSON_GetObjectItem(o, name);
+  if (cJSON_IsNumber(x) && x->valuedouble >= lo && x->valuedouble <= hi) *dst = x->valuedouble;
+}
+static void int_setting(cJSON *o, const char *name, int lo, int hi, int *dst) {
+  double v = *dst;
+  num_setting(o, name, lo, hi, &v);
+  *dst = (int)v;
+}
+static void duck_settings(cJSON *o) {
+  int_setting(o, "attack_ms", 5, 200, &g_set.attack_ms);
+  int_setting(o, "hold_ms", 0, 2000, &g_set.hold_ms);
+  int_setting(o, "release_ms", 100, 3000, &g_set.release_ms);
+  num_setting(o, "voice_min_db", -75, -30, &g_set.voice_min_db);
+}
 
 static volatile int g_yt_key_set; /* youtube.bin holds a key */
 
@@ -78,6 +98,10 @@ static void settings_save_locked(void) {
   cJSON_AddBoolToObject(j, "mic_on", g_set.mic_on);
   cJSON_AddNumberToObject(j, "duck_db", g_set.duck_db);
   cJSON_AddNumberToObject(j, "mic_gain_db", g_set.mic_gain_db);
+  cJSON_AddNumberToObject(j, "attack_ms", g_set.attack_ms);
+  cJSON_AddNumberToObject(j, "hold_ms", g_set.hold_ms);
+  cJSON_AddNumberToObject(j, "release_ms", g_set.release_ms);
+  cJSON_AddNumberToObject(j, "voice_min_db", g_set.voice_min_db);
   char *s = cJSON_Print(j);
   FILE *f = fopen(SETTINGS ".tmp", "w");
   if (f && s) {
@@ -116,6 +140,7 @@ static void settings_load(void) {
     g_set.duck_db = x->valuedouble;
   if (cJSON_IsNumber(x = cJSON_GetObjectItem(j, "mic_gain_db")) && x->valuedouble >= -10 && x->valuedouble <= 20)
     g_set.mic_gain_db = x->valuedouble;
+  duck_settings(j);
   cJSON_Delete(j);
 }
 
@@ -280,6 +305,7 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(st, "mix_fallback", s.mix_fallback);
   cJSON_AddNumberToObject(st, "mix_cancel_db", s.mix_cancel_db);
   cJSON_AddNumberToObject(st, "mix_offset", s.mix_offset);
+  cJSON_AddNumberToObject(st, "mic_threshold_db", s.mic_threshold_db);
   cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
   cJSON_AddNumberToObject(st, "uptime_s", (double)s.uptime_s);
   cJSON_AddNumberToObject(st, "fps", s.fps);
@@ -337,6 +363,10 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(se, "mic_on", g_set.mic_on);
   cJSON_AddNumberToObject(se, "duck_db", g_set.duck_db);
   cJSON_AddNumberToObject(se, "mic_gain_db", g_set.mic_gain_db);
+  cJSON_AddNumberToObject(se, "attack_ms", g_set.attack_ms);
+  cJSON_AddNumberToObject(se, "hold_ms", g_set.hold_ms);
+  cJSON_AddNumberToObject(se, "release_ms", g_set.release_ms);
+  cJSON_AddNumberToObject(se, "voice_min_db", g_set.voice_min_db);
   pthread_mutex_unlock(&g_smtx);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
@@ -522,7 +552,9 @@ static void handle(const http_req_t *q, http_resp_t *r) {
       g_set.mic_gain_db = x->valuedouble;
     streamer_set_auto_brb(g_set.auto_brb);
     streamer_set_mic(g_set.mic_on);
+    duck_settings(body);
     streamer_set_mic_levels((float)g_set.duck_db, (float)g_set.mic_gain_db);
+    streamer_set_duck_timing(g_set.attack_ms, g_set.hold_ms, g_set.release_ms, (float)g_set.voice_min_db);
     settings_save_locked();
     pthread_mutex_unlock(&g_smtx);
     http_reply_json(r, 200, msg_json(1, "saved (quality changes apply to the next stream)"));
@@ -710,6 +742,7 @@ int main(void) {
   streamer_set_auto_brb(g_set.auto_brb);
   streamer_set_mic(g_set.mic_on);
   streamer_set_mic_levels((float)g_set.duck_db, (float)g_set.mic_gain_db);
+  streamer_set_duck_timing(g_set.attack_ms, g_set.hold_ms, g_set.release_ms, (float)g_set.voice_min_db);
   import_old_key();
   slog("[boot] settings loaded\n");
   log_sync();

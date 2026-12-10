@@ -125,7 +125,11 @@ YouTube Studio first.
    It switches live, even mid-stream. The Stream tab then has a **Mute mic**
    button and a level meter that lights up while you talk.
 4. Set **Lower the game while I talk** (default -12 dB, or off) and **Mic
-   volume** (default +8 dB) on the Setup tab.
+   volume** (default +8 dB) on the Setup tab. **Fine-tune ducking** there
+   adjusts how loud you must talk to trigger it (the white mark on the Stream
+   tab's mic meter shows that level), how fast the game dips, how long it
+   holds through pauses, and how fast it comes back, with a reset button.
+   Changes apply live.
 
 How it works: a payload can't open the mic directly (the PS5 only allows that
 for apps), so this reads two of the PS5's capture feeds at once: the clip mix
