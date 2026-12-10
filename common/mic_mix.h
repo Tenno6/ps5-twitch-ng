@@ -26,6 +26,8 @@ typedef struct {
   int fallback;       /* 1: not lining up, output is the PS5 mix as is */
   long resyncs;       /* counter jumps that restarted the alignment */
   int offset;         /* samples the search moved off the counters' alignment */
+  int lag;            /* samples the mix runs behind the game (256 with a mic in it, 0 without) */
+  long relags;        /* times the lag was measured and changed */
   float threshold_db; /* level the mic must pass to count as talking right now */
   long frames_out;
 } mic_mix_stats_t;

@@ -6,7 +6,16 @@
 #define H264E_SVC_API 0
 #define H264E_MAX_THREADS 0
 #define H264E_ENABLE_DENOISE 0
+/* minih264 picks its bit-writer byte order with "#if __BYTE_ORDER ==
+ * __BIG_ENDIAN". The PS5 SDK's FreeBSD headers define neither, so that reads
+ * 0 == 0 and every word came out byte-swapped (found in the first console
+ * test of v7.0). Give it the compiler's own values. */
+#if !defined(__BYTE_ORDER) && !defined(__linux__) && defined(__BYTE_ORDER__)
+#define __BYTE_ORDER __BYTE_ORDER__
+#define __BIG_ENDIAN __ORDER_BIG_ENDIAN__
+#endif
 #include "../third_party/minih264/minih264e.h"
+_Static_assert(__BYTE_ORDER != __BIG_ENDIAN, "minih264 would write a byte-swapped stream on this little-endian CPU");
 
 #include "scene_enc.h"
 
@@ -108,6 +117,12 @@ static int encode_at(const uint8_t *i420, int w, int h, int qp, int frames, scen
     }
   }
   off[frames] = (uint32_t)g.len;
+  /* sanity: frame 0 must be AUD, then an SPS (NAL header 0x67); anything
+   * else means the bitstream is garbled (e.g. wrong byte order) */
+  if (g.len < sizeof AUD + 5 || memcmp(g.buf + sizeof AUD, "\0\0\0\1\x67", 5)) {
+    seterr(err, errlen, "encoder produced a garbled stream", g.len >= sizeof AUD + 5 ? g.buf[sizeof AUD + 4] : -1);
+    goto fail;
+  }
   fix_level(g.buf, off[1]);
 
   free(enc);

@@ -680,6 +680,7 @@ void streamer_status(streamer_status_t *s) {
     s->mix_fallback = ms.fallback;
     s->mix_cancel_db = ms.cancel_db;
     s->mix_offset = ms.offset;
+    s->mix_lag = ms.lag;
     s->mic_threshold_db = ms.threshold_db;
   }
   pthread_mutex_unlock(&g_mx_mtx);

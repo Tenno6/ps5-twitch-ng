@@ -41,9 +41,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "7.0-faac-nopreview"
+#define VERSION "7.2-faac-nopreview"
 #else
-#define VERSION "7.0-faac"
+#define VERSION "7.2-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -310,6 +310,7 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(st, "mix_fallback", s.mix_fallback);
   cJSON_AddNumberToObject(st, "mix_cancel_db", s.mix_cancel_db);
   cJSON_AddNumberToObject(st, "mix_offset", s.mix_offset);
+  cJSON_AddNumberToObject(st, "mix_lag", s.mix_lag);
   cJSON_AddNumberToObject(st, "mic_threshold_db", s.mic_threshold_db);
   cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
   cJSON_AddStringToObject(st, "scene", s.scene);

@@ -42,6 +42,7 @@ typedef struct {
   int mix_fallback; /* (ducking) feeds not lining up: sending the plain PS5 mix */
   float mix_cancel_db;
   int mix_offset;
+  int mix_lag;      /* (ducking) samples the PS5 mix runs behind the game: 256 with a mic in it, 0 without */
   float mic_threshold_db; /* (ducking) level the mic must pass to count as talking */
   long uptime_s, frames, reconnects, video_dropped, queue_ms, silence_chunks, audio_errors, pauses;
   double fps, kbps, audio_s;

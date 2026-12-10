@@ -10,7 +10,9 @@
 
 #define SR 48000
 #define UNITS 5           /* counter units per sample */
-#define MIX_LAG 256       /* the mix runs this many samples behind the game */
+#define MIX_LAG 256       /* the mix usually runs this many samples behind the game */
+#define LAG_MAX 1024      /* ...but measured when it won't line up: 0..LAG_MAX */
+#define LAG_WIN 4096      /* samples compared per measurement (85 ms) */
 #define CAP SR            /* ring capacity, frames (1 s) */
 #define BLOCK 480         /* 10 ms analysis blocks */
 #define VOICE_ABOVE_FLOOR_DB 12.0f /* talking = this far above the mic's own background */
@@ -66,6 +68,10 @@ struct mic_mix {
   int cand_n;
   int bad_wins, good_wins;  /* windows where the subtraction removed little / most of the game */
   int searched; /* a first pick has been made since the last reset */
+  int lag;          /* samples the mix runs behind the game (MIX_LAG, or measured) */
+  int relag_pending;/* not lining up: measure the lag on the next pull */
+  float *lagbuf;    /* LAG_WIN mono mix samples for the measurement */
+  long relags;      /* times the measured lag replaced the previous one */
 
   pthread_mutex_t st_mtx;
   mic_mix_stats_t st;
@@ -115,6 +121,12 @@ mic_mix_t *mic_mix_new(void) {
     mic_mix_free(m);
     return NULL;
   }
+  m->lag = MIX_LAG;
+  m->lagbuf = calloc(LAG_WIN, sizeof(float));
+  if (!m->lagbuf) {
+    mic_mix_free(m);
+    return NULL;
+  }
   pthread_mutex_init(&m->st_mtx, NULL);
   mic_mix_set_timing(m, DEF_ATTACK_MS, DEF_HOLD_MS, DEF_RELEASE_MS, DEF_VOICE_MIN_DB);
   mic_mix_set(m, -12.0f, 8.0f, 0);
@@ -126,6 +138,7 @@ void mic_mix_free(mic_mix_t *m) {
   if (!m) return;
   free(m->game.buf);
   free(m->mix.buf);
+  free(m->lagbuf);
   pthread_mutex_destroy(&m->st_mtx);
   free(m);
 }
@@ -252,10 +265,66 @@ static void fold_block_search(mic_mix_t *m) {
   m->blk_cand_n = 0;
 }
 
+/* How far behind the game does the mix run? Correlates the latest LAG_WIN
+ * mix samples with the game at every lag 0..LAG_MAX (counters line the two
+ * feeds up). The PS5 mix is 256 samples behind with a mic in it, but 0 when
+ * no mic reaches it. Returns the lag, or -1 if no lag clearly matches. */
+static int find_lag(mic_mix_t *m) {
+  ring_t *g = &m->game, *x = &m->mix;
+  if (x->len < LAG_WIN) return -1;
+  int x0 = x->len - LAG_WIN;
+  int64_t c0 = (int64_t)(x->base + (uint64_t)x0 * UNITS);
+  double ex = 0;
+  for (int j = 0; j < LAG_WIN; j++) {
+    const float *p = ring_at(x, x0 + j);
+    m->lagbuf[j] = 0.5f * (p[0] + p[1]);
+    ex += (double)m->lagbuf[j] * m->lagbuf[j];
+  }
+  if (ex < 1e-9 * LAG_WIN) return -1; /* (near) silence: nothing to measure */
+  double best = 0;
+  int best_l = -1;
+  for (int l = 0; l <= LAG_MAX; l++) {
+    int64_t gs = (c0 - (int64_t)l * UNITS - (int64_t)g->base + UNITS / 2) / UNITS;
+    if (c0 - (int64_t)l * UNITS < (int64_t)g->base || gs + LAG_WIN > g->len) continue;
+    double dot = 0, eg = 0;
+    for (int j = 0; j < LAG_WIN; j++) {
+      const float *q = ring_at(g, (int)gs + j);
+      float gv = 0.5f * (q[0] + q[1]);
+      dot += (double)m->lagbuf[j] * gv;
+      eg += (double)gv * gv;
+    }
+    if (eg <= 0) continue;
+    double c = dot / sqrt(ex * eg);
+    if (c > best) {
+      best = c;
+      best_l = l;
+    }
+  }
+  return best > 0.6 ? best_l : -1;
+}
+
 int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
   ring_t *g = &m->game, *x = &m->mix;
   if (!g->have || !x->have || !g->len || !x->len) return 0;
-  const uint64_t lag_u = (uint64_t)MIX_LAG * UNITS;
+  if (m->relag_pending) {
+    m->relag_pending = 0;
+    int l = find_lag(m);
+    if (l >= 0 && l != m->lag) { /* start the alignment over at the measured lag */
+      m->lag = l;
+      m->relags++;
+      m->off = 0; /* output carries on from where it is; only the game side moves */
+      m->searched = 0;
+      memset(m->cand_e, 0, sizeof m->cand_e);
+      memset(m->cand_w, 0, sizeof m->cand_w);
+      memset(m->blk_cand, 0, sizeof m->blk_cand);
+      m->blk_cand_n = 0;
+      m->win_mix = m->win_game = 0;
+      m->cand_n = 0;
+      m->bad_wins = m->good_wins = 0;
+      m->fallback = 0;
+    }
+  }
+  const uint64_t lag_u = (uint64_t)m->lag * UNITS;
   if (!m->out_set) {
     /* first output position: mix sample whose game sample (256 earlier) is held */
     uint64_t t = x->base;
@@ -330,6 +399,8 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
             m->bad_wins = 0;
           }
           if (!m->fallback && m->bad_wins >= 3) m->fallback = 1;  /* about 3 s */
+          /* measure the lag right away, then every 3 bad windows */
+          if (m->bad_wins == 1 || (m->bad_wins && m->bad_wins % 3 == 0)) m->relag_pending = 1;
           if (m->fallback && m->good_wins >= 3) m->fallback = 0;
         }
         /* move only for a clear win, so noise can't make it wander; the first
@@ -376,10 +447,14 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
   }
   m->out_t += (uint64_t)n * UNITS;
   m->frames_out += n;
-  /* keep only what later output still needs */
-  ring_drop(x, (int)((m->out_t - x->base) / UNITS));
-  { /* keep SEARCH+1 samples of game history for the offset search */
-    long keep_from = (long)((m->out_t - lag_u - g->base) / UNITS) - (SEARCH + 1);
+  /* keep what later output still needs, plus history for find_lag():
+   * LAG_WIN mix samples, and the game that far back plus LAG_MAX more */
+  {
+    long mix_from = (long)((m->out_t - x->base) / UNITS) - LAG_WIN;
+    if (mix_from > 0) ring_drop(x, (int)mix_from);
+  }
+  { /* and SEARCH+1 samples of game history for the offset search */
+    long keep_from = (long)((m->out_t - lag_u - g->base) / UNITS) - (SEARCH + 1) - LAG_WIN - LAG_MAX;
     if (keep_from > 0) ring_drop(g, (int)keep_from);
   }
 
@@ -392,6 +467,8 @@ int mic_mix_pull(mic_mix_t *m, float *out, int max_frames) {
   m->st.fallback = m->fallback;
   m->st.resyncs = m->resyncs;
   m->st.offset = m->off;
+  m->st.lag = m->lag;
+  m->st.relags = m->relags;
   m->st.threshold_db = thresh_now(m);
   m->st.frames_out = m->frames_out;
   pthread_mutex_unlock(&m->st_mtx);
