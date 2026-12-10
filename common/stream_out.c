@@ -28,7 +28,7 @@ typedef struct {
 } blob_t;
 
 struct stream_out {
-  char url[256], key[256];
+  char name[16], url[256], key[256];
   keyframe_fn want_key;
   void *ctx;
 
@@ -177,7 +177,7 @@ static void *sender(void *arg) {
       pthread_mutex_lock(&so->mtx);
       snprintf(so->st.last_error, sizeof so->st.last_error, "%s", e);
       pthread_mutex_unlock(&so->mtx);
-      slog("[out] connect failed: %s\n", e);
+      slog("[out %s] connect failed: %s\n", so->name, e);
       rtmp_close(r);
       int wait = backoff_s[attempt < 4 ? attempt : 4];
       attempt++;
@@ -191,7 +191,7 @@ static void *sender(void *arg) {
       continue;
     }
     if (send_headers(so, r) < 0) {
-      slog("[out] sending headers failed: %s\n", rtmp_error(r));
+      slog("[out %s] sending headers failed: %s\n", so->name, rtmp_error(r));
       rtmp_close(r);
       continue;
     }
@@ -206,7 +206,7 @@ static void *sender(void *arg) {
     pthread_mutex_unlock(&so->mtx);
     if (so->want_key) so->want_key(so->ctx);
     attempt = 0;
-    slog("[out] connected (%s)\n", rtmp_is_tls(r) ? "RTMPS" : "RTMP");
+    slog("[out %s] connected (%s)\n", so->name, rtmp_is_tls(r) ? "RTMPS" : "RTMP");
 
     /* ---- send loop ---- */
     while (1) {
@@ -248,15 +248,17 @@ static void *sender(void *arg) {
     free_queue_locked(so);
     so->sent_before += rtmp_bytes_sent(r);
     pthread_mutex_unlock(&so->mtx);
-    if (!stop) slog("[out] connection lost: %s; reconnecting\n", rtmp_error(r));
+    if (!stop) slog("[out %s] connection lost: %s; reconnecting\n", so->name, rtmp_error(r));
     rtmp_close(r);
   }
   return NULL;
 }
 
-stream_out_t *stream_out_start(const char *url, const char *key, keyframe_fn want_key, void *ctx) {
+stream_out_t *stream_out_start(const char *name, const char *url, const char *key, keyframe_fn want_key,
+                               void *ctx) {
   stream_out_t *so = calloc(1, sizeof *so);
   if (!so) return NULL;
+  snprintf(so->name, sizeof so->name, "%s", name ? name : "rtmp");
   snprintf(so->url, sizeof so->url, "%s", url);
   snprintf(so->key, sizeof so->key, "%s", key);
   so->want_key = want_key;

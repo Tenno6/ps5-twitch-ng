@@ -30,13 +30,14 @@ static stream_avcap_cfg_t g_cfg;
 static stream_avcap_t *g_cap;              /* swapped only by the video thread, under g_cap_mtx */
 static pthread_mutex_t g_cap_mtx = PTHREAD_MUTEX_INITIALIZER;
 static av_mux_t g_mux;
-static stream_out_t *g_out;
+static stream_out_t *g_out[STREAMER_MAX_OUT]; /* set before capture starts, cleared after it stops */
+static int g_nout;
 static long g_t0;
 static volatile int g_stop;
 static volatile int g_key_wanted;
 static const char *g_reason = "stopped";
 static pthread_t g_ctl;
-static pthread_mutex_t g_out_mtx = PTHREAD_MUTEX_INITIALIZER; /* guards g_out for status readers */
+static pthread_mutex_t g_out_mtx = PTHREAD_MUTEX_INITIALIZER; /* guards g_out/g_nout for status readers */
 static volatile int g_running;
 static streamer_cfg_t g_scfg;
 static long g_kbps;
@@ -61,6 +62,15 @@ static long now_ms(void) {
 static void want_key(void *ctx) {
   (void)ctx;
   g_key_wanted = 1;
+}
+
+/* av_mux sink: hand each FLV tag to every destination's queue (never blocks). */
+static stream_out_t *g_sink_out[STREAMER_MAX_OUT];
+static int g_sink_n;
+static int fan_sink(void *ctx, int type, uint32_t ts_ms, const uint8_t *body, size_t len) {
+  (void)ctx;
+  for (int i = 0; i < g_sink_n; i++) stream_out_sink(g_sink_out[i], type, ts_ms, body, len);
+  return 0;
 }
 
 /* ---------------- video ---------------- */
@@ -294,18 +304,23 @@ static void *audio_thread(void *arg) {
 /* ---------------- main ---------------- */
 
 static void stats(const char *label, long t) {
-  stream_out_stats_t st;
-  stream_out_stats(g_out, &st);
   double s = t / 1000.0;
   if (s <= 0) s = 0.001;
+  char net[400] = "";
+  size_t n = 0;
+  for (int i = 0; i < g_sink_n; i++) {
+    stream_out_stats_t st;
+    stream_out_stats(g_sink_out[i], &st);
+    n += (size_t)snprintf(net + n, n < sizeof net ? sizeof net - n : 0,
+                          " | %s %s%s %.0f kbps, queue %ld ms, %ld video dropped, %ld reconnects", g_scfg.out[i].name,
+                          st.connected ? "up" : "DOWN", st.tls ? " TLS" : "", st.bytes_sent * 8.0 / s / 1000.0,
+                          st.queue_ms, st.video_dropped, st.reconnects);
+  }
   slog("[%s %7.1f s] %s | video %ld frames (%.1f fps) %ld keys %ld re-syncs, %ld placeholder, "
-       "%ld pauses, %ld reopens | audio %.1f s, %ld silence, %ld errors | net %s%s %.0f kbps, "
-       "queue %ld ms, %ld video dropped, %ld reconnects\n",
+       "%ld pauses, %ld reopens | audio %.1f s, %ld silence, %ld errors%s\n",
        label, s, g_paused ? "PAUSED" : "live", g_mux.v_frames, g_mux.v_frames / s, g_mux.v_keys,
        g_mux.v_rebases, g_placeholder_frames, g_pauses, g_cap_reopens,
-       g_mux.aus_out * 1024 / 48000.0, g_mux.a_silence_chunks, g_audio_errors,
-       st.connected ? "up" : "DOWN", st.tls ? " TLS" : "", st.bytes_sent * 8.0 / s / 1000.0,
-       st.queue_ms, st.video_dropped, st.reconnects);
+       g_mux.aus_out * 1024 / 48000.0, g_mux.a_silence_chunks, g_audio_errors, net);
 }
 
 static void reset_counters(void) {
@@ -322,34 +337,53 @@ static void *controller(void *arg) {
   pthread_t vt, at;
   g_kbps = g_scfg.bitrate_kbps;
   g_cfg = (stream_avcap_cfg_t){1920, 1080, 60, (uint32_t)g_kbps * 1000u, 0};
-  slog("[stream] starting: %ux%u@59.94 %ld kbps + AAC 160 kbps -> %s\n", g_cfg.width, g_cfg.height,
-       g_kbps, g_scfg.url);
+  char dests[80] = "";
+  for (int i = 0; i < g_scfg.n_out; i++)
+    snprintf(dests + strlen(dests), sizeof dests - strlen(dests), "%s%s", i ? " + " : "", g_scfg.out[i].name);
+  slog("[stream] starting: %ux%u@59.94 %ld kbps + AAC 160 kbps -> %s\n", g_cfg.width, g_cfg.height, g_kbps,
+       dests);
 
-  stream_out_t *so = stream_out_start(g_scfg.url, g_scfg.key, want_key, NULL);
-  memset(g_scfg.key, 0, sizeof g_scfg.key);
-  pthread_mutex_lock(&g_out_mtx);
-  g_out = so;
-  pthread_mutex_unlock(&g_out_mtx);
-  if (!g_out) {
+  stream_out_t *so[STREAMER_MAX_OUT] = {0};
+  int ok = 1;
+  for (int i = 0; i < g_scfg.n_out; i++) {
+    slog("[stream] %s: %s\n", g_scfg.out[i].name, g_scfg.out[i].url);
+    so[i] = stream_out_start(g_scfg.out[i].name, g_scfg.out[i].url, g_scfg.out[i].key, want_key, NULL);
+    memset(g_scfg.out[i].key, 0, sizeof g_scfg.out[i].key);
+    if (!so[i]) ok = 0;
+  }
+  if (!ok) {
     slog("[stream] FAILED: sender thread\n");
+    for (int i = 0; i < g_scfg.n_out; i++) stream_out_stop(so[i]);
     g_running = 0;
     return NULL;
   }
-  int rc = av_mux_init(&g_mux, stream_out_sink, g_out, g_cfg.width, g_cfg.height, g_cfg.fps,
-                       g_cfg.bitrate, 160000);
+  g_sink_n = g_scfg.n_out;
+  for (int i = 0; i < g_sink_n; i++) g_sink_out[i] = so[i];
+  pthread_mutex_lock(&g_out_mtx);
+  for (int i = 0; i < g_sink_n; i++) g_out[i] = so[i];
+  g_nout = g_sink_n;
+  pthread_mutex_unlock(&g_out_mtx);
+  int rc = av_mux_init(&g_mux, fan_sink, NULL, g_cfg.width, g_cfg.height, g_cfg.fps, g_cfg.bitrate, 160000);
   if (rc) {
     slog("[stream] FAILED: av_mux_init %d\n", rc);
     pthread_mutex_lock(&g_out_mtx);
-    g_out = NULL;
+    g_nout = 0;
     pthread_mutex_unlock(&g_out_mtx);
-    stream_out_stop(so);
+    for (int i = 0; i < g_sink_n; i++) stream_out_stop(so[i]);
+    g_sink_n = 0;
     g_running = 0;
     return NULL;
   }
+  /* Start capture once the first destination is up (or after 15 s), so no
+   * backlog builds up; the others join at the next keyframe. */
   for (int i = 0; i < 150 && !g_stop; i++) {
-    stream_out_stats_t st;
-    stream_out_stats(g_out, &st);
-    if (st.connected) break;
+    int up = 0;
+    for (int k = 0; k < g_sink_n; k++) {
+      stream_out_stats_t st;
+      stream_out_stats(so[k], &st);
+      up |= st.connected;
+    }
+    if (up) break;
     usleep(100 * 1000);
   }
   pthread_mutex_lock(&g_cap_mtx);
@@ -375,9 +409,10 @@ static void *controller(void *arg) {
   stats("end", now_ms() - g_t0);
   slog("[stream] stopped: %s\n", g_reason);
   pthread_mutex_lock(&g_out_mtx);
-  g_out = NULL;
+  g_nout = 0;
   pthread_mutex_unlock(&g_out_mtx);
-  stream_out_stop(so);
+  for (int i = 0; i < g_sink_n; i++) stream_out_stop(so[i]);
+  g_sink_n = 0;
   pthread_mutex_lock(&g_cap_mtx);
   if (g_cap) stream_avcap_close(g_cap);
   g_cap = NULL;
@@ -394,6 +429,7 @@ int streamer_start(const streamer_cfg_t *cfg) {
     g_ctl = 0;
   }
   reset_counters();
+  if (cfg->n_out < 1 || cfg->n_out > STREAMER_MAX_OUT) return -2;
   g_scfg = *cfg;
   if (g_scfg.bitrate_kbps < 1000 || g_scfg.bitrate_kbps > 8000) g_scfg.bitrate_kbps = 6000;
   g_running = 1;
@@ -417,30 +453,45 @@ void streamer_stop(const char *why) {
 void streamer_status(streamer_status_t *s) {
   memset(s, 0, sizeof *s);
   s->running = g_running;
-  stream_out_stats_t st;
+  stream_out_stats_t st[STREAMER_MAX_OUT];
   pthread_mutex_lock(&g_out_mtx);
-  int have = g_out != NULL;
-  if (have) stream_out_stats(g_out, &st);
+  int n = g_nout;
+  for (int i = 0; i < n; i++) stream_out_stats(g_out[i], &st[i]);
   pthread_mutex_unlock(&g_out_mtx);
-  if (!g_running || !have) return;
+  if (!g_running || !n) return;
   long t = now_ms() - g_t0;
   s->uptime_s = t > 0 ? t / 1000 : 0;
   s->paused = g_paused;
-  s->connected = st.connected;
-  s->tls = st.tls;
-  s->reconnects = st.reconnects;
-  s->video_dropped = st.video_dropped;
-  s->queue_ms = st.queue_ms;
+  s->n_out = n;
+  int all_tls = 1;
+  for (int i = 0; i < n; i++) {
+    streamer_out_status_t *o = &s->out[i];
+    snprintf(o->name, sizeof o->name, "%s", g_scfg.out[i].name);
+    o->connected = st[i].connected;
+    o->tls = st[i].tls;
+    o->reconnects = st[i].reconnects;
+    o->video_dropped = st[i].video_dropped;
+    o->queue_ms = st[i].queue_ms;
+    o->kbps = t > 0 ? st[i].bytes_sent * 8.0 / t : 0;
+    snprintf(o->last_error, sizeof o->last_error, "%s", st[i].last_error);
+    s->connected |= o->connected;
+    if (o->connected && !o->tls) all_tls = 0;
+    s->reconnects += o->reconnects;
+    s->video_dropped += o->video_dropped;
+    if (o->queue_ms > s->queue_ms) s->queue_ms = o->queue_ms;
+    s->kbps += o->kbps;
+    if (!s->last_error[0] && o->last_error[0])
+      snprintf(s->last_error, sizeof s->last_error, n > 1 ? "%s: %s" : "%.0s%s", o->name, o->last_error);
+  }
+  s->tls = s->connected && all_tls;
   s->frames = g_mux.v_frames;
   s->fps = t > 0 ? g_mux.v_frames * 1000.0 / t : 0;
-  s->kbps = t > 0 ? st.bytes_sent * 8.0 / t : 0;
   s->audio_s = g_mux.aus_out * 1024 / 48000.0;
   s->silence_chunks = g_mux.a_silence_chunks;
   s->audio_errors = g_audio_errors;
   s->pauses = g_pauses;
   s->brb_manual = g_brb_manual;
   s->brb_reason = g_paused ? g_brb_reason : 0;
-  snprintf(s->last_error, sizeof s->last_error, "%s", st.last_error);
 }
 
 void streamer_set_brb(int on) { g_brb_manual = on ? 1 : 0; }

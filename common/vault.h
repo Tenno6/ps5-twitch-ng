@@ -21,4 +21,10 @@ int vault_load(vault_t *v);        /* 0 = loaded; -1 = none or unreadable */
 int vault_save(const vault_t *v);
 void vault_wipe(vault_t *v);
 
+/* The same console-bound encryption for other secrets in their own file
+ * (e.g. the YouTube stream key), so vault.bin keeps its layout. len up to 4096. */
+#include <stddef.h>
+int vault_save_secret(const char *path, const void *data, size_t len);
+int vault_load_secret(const char *path, void *data, size_t len);
+
 #endif

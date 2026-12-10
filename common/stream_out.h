@@ -18,7 +18,9 @@ typedef struct stream_out stream_out_t;
 
 typedef void (*keyframe_fn)(void *ctx);
 
-stream_out_t *stream_out_start(const char *url, const char *key, keyframe_fn want_key, void *ctx);
+/* name labels log lines (e.g. "twitch", "youtube"). */
+stream_out_t *stream_out_start(const char *name, const char *url, const char *key, keyframe_fn want_key,
+                               void *ctx);
 
 /* flv_sink_fn-compatible. ctx = stream_out_t*. Never blocks on the network. */
 int stream_out_sink(void *so, int type, uint32_t ts_ms, const uint8_t *body, size_t len);

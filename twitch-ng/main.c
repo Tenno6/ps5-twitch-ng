@@ -20,6 +20,7 @@
 #include "web_index.h"
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,11 +33,13 @@
 #endif
 #define SETTINGS DIR "/settings.json"
 #define OLD_CONFIG DIR "/config.ini"
+#define YT_KEY_FILE DIR "/youtube.bin" /* YouTube stream key, encrypted like vault.bin */
+#define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "5-faac-nopreview"
+#define VERSION "6-faac-nopreview"
 #else
-#define VERSION "5-faac"
+#define VERSION "6-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -48,7 +51,12 @@ static struct {
   int auto_category;
   int test_mode; /* Twitch bandwidth test: nothing shows on the channel */
   int auto_brb;  /* "Be right back" whenever the game isn't in front */
-} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1};
+  int twitch_on;  /* destinations: one encode goes to each that is on */
+  int youtube_on;
+  char yt_ingest[256];
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS};
+
+static volatile int g_yt_key_set; /* youtube.bin holds a key */
 
 static void settings_save_locked(void) {
   cJSON *j = cJSON_CreateObject();
@@ -57,6 +65,9 @@ static void settings_save_locked(void) {
   cJSON_AddBoolToObject(j, "auto_category", g_set.auto_category);
   cJSON_AddBoolToObject(j, "test_mode", g_set.test_mode);
   cJSON_AddBoolToObject(j, "auto_brb", g_set.auto_brb);
+  cJSON_AddBoolToObject(j, "twitch_on", g_set.twitch_on);
+  cJSON_AddBoolToObject(j, "youtube_on", g_set.youtube_on);
+  cJSON_AddStringToObject(j, "yt_ingest", g_set.yt_ingest);
   char *s = cJSON_Print(j);
   FILE *f = fopen(SETTINGS ".tmp", "w");
   if (f && s) {
@@ -85,7 +96,35 @@ static void settings_load(void) {
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "auto_category"))) g_set.auto_category = cJSON_IsTrue(x);
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "test_mode"))) g_set.test_mode = cJSON_IsTrue(x);
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "auto_brb"))) g_set.auto_brb = cJSON_IsTrue(x);
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "twitch_on"))) g_set.twitch_on = cJSON_IsTrue(x);
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "youtube_on"))) g_set.youtube_on = cJSON_IsTrue(x);
+  if (cJSON_IsString(x = cJSON_GetObjectItem(j, "yt_ingest"))) snprintf(g_set.yt_ingest, sizeof g_set.yt_ingest, "%s", x->valuestring);
   cJSON_Delete(j);
+}
+
+/* The YouTube key lives in its own encrypted file (vault.bin keeps its layout). */
+static int yt_key_load(char *key, size_t cap) {
+  char buf[128];
+  int ok = vault_load_secret(YT_KEY_FILE, buf, sizeof buf) == 0 && buf[0];
+  buf[sizeof buf - 1] = 0;
+  snprintf(key, cap, "%s", ok ? buf : "");
+  memset(buf, 0, sizeof buf);
+  return ok ? 0 : -1;
+}
+
+static int yt_key_save(const char *key) {
+  if (!key[0]) {
+    unlink(YT_KEY_FILE);
+    g_yt_key_set = 0;
+    return 0;
+  }
+  char buf[128];
+  memset(buf, 0, sizeof buf);
+  snprintf(buf, sizeof buf, "%s", key);
+  int rc = vault_save_secret(YT_KEY_FILE, buf, sizeof buf);
+  memset(buf, 0, sizeof buf);
+  if (rc == 0) g_yt_key_set = 1;
+  return rc;
 }
 
 /* One-time import of the stream key from the phase 4-6 config.ini, then
@@ -224,6 +263,19 @@ static char *json_status(void) {
   cJSON_AddNumberToObject(st, "pauses", (double)s.pauses);
   cJSON_AddNumberToObject(st, "audio_errors", (double)s.audio_errors);
   cJSON_AddStringToObject(st, "last_error", s.last_error);
+  cJSON *outs = cJSON_AddArrayToObject(st, "outputs");
+  for (int i = 0; i < s.n_out; i++) {
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "name", s.out[i].name);
+    cJSON_AddBoolToObject(o, "connected", s.out[i].connected);
+    cJSON_AddBoolToObject(o, "tls", s.out[i].tls);
+    cJSON_AddNumberToObject(o, "kbps", s.out[i].kbps);
+    cJSON_AddNumberToObject(o, "reconnects", (double)s.out[i].reconnects);
+    cJSON_AddNumberToObject(o, "video_dropped", (double)s.out[i].video_dropped);
+    cJSON_AddNumberToObject(o, "queue_ms", (double)s.out[i].queue_ms);
+    cJSON_AddStringToObject(o, "last_error", s.out[i].last_error);
+    cJSON_AddItemToArray(outs, o);
+  }
 
   pthread_mutex_lock(&g_gmtx);
   cJSON *g = cJSON_AddObjectToObject(j, "game");
@@ -241,6 +293,8 @@ static char *json_status(void) {
   cJSON_AddStringToObject(t, "display_name", v->display_name);
   cJSON_AddStringToObject(t, "user_id", v->user_id);
   twitch_vault_unlock(0);
+  cJSON *yt = cJSON_AddObjectToObject(j, "youtube");
+  cJSON_AddBoolToObject(yt, "key_set", g_yt_key_set);
 
   pthread_mutex_lock(&g_smtx);
   cJSON *se = cJSON_AddObjectToObject(j, "settings");
@@ -249,6 +303,9 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(se, "auto_category", g_set.auto_category);
   cJSON_AddBoolToObject(se, "test_mode", g_set.test_mode);
   cJSON_AddBoolToObject(se, "auto_brb", g_set.auto_brb);
+  cJSON_AddBoolToObject(se, "twitch_on", g_set.twitch_on);
+  cJSON_AddBoolToObject(se, "youtube_on", g_set.youtube_on);
+  cJSON_AddStringToObject(se, "yt_ingest", g_set.yt_ingest);
   pthread_mutex_unlock(&g_smtx);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
@@ -339,19 +396,40 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     streamer_cfg_t c;
     memset(&c, 0, sizeof c);
     pthread_mutex_lock(&g_smtx);
-    snprintf(c.url, sizeof c.url, "%s", g_set.ingest);
     c.bitrate_kbps = g_set.bitrate_kbps;
-    int test = g_set.test_mode;
+    int test = g_set.test_mode, tw = g_set.twitch_on, yt = g_set.youtube_on;
+    char tw_url[256], yt_url[256];
+    snprintf(tw_url, sizeof tw_url, "%s", g_set.ingest);
+    snprintf(yt_url, sizeof yt_url, "%s", g_set.yt_ingest);
     pthread_mutex_unlock(&g_smtx);
-    vault_t *v = twitch_vault_lock();
-    snprintf(c.key, sizeof c.key, "%s%s", v->stream_key, test ? "?bandwidthtest=true" : "");
-    int have = v->stream_key[0] != 0;
-    twitch_vault_unlock(0);
-    if (!have) http_reply_json(r, 400, msg_json(0, "save your stream key first"));
+    const char *err = NULL;
+    if (!tw && !yt) err = "turn on Twitch or YouTube on the Setup tab first";
+    if (!err && tw) {
+      streamer_dest_t *d = &c.out[c.n_out];
+      vault_t *v = twitch_vault_lock();
+      if (!v->stream_key[0]) err = "save your Twitch stream key first";
+      else snprintf(d->key, sizeof d->key, "%s%s", v->stream_key, test ? "?bandwidthtest=true" : "");
+      twitch_vault_unlock(0);
+      snprintf(d->name, sizeof d->name, "twitch");
+      snprintf(d->url, sizeof d->url, "%s", tw_url);
+      c.n_out++;
+    }
+    if (!err && yt) {
+      streamer_dest_t *d = &c.out[c.n_out];
+      if (yt_key_load(d->key, sizeof d->key) != 0) err = "save your YouTube stream key first";
+      snprintf(d->name, sizeof d->name, "youtube");
+      snprintf(d->url, sizeof d->url, "%s", yt_url);
+      c.n_out++;
+    }
+    char where[64], m[120];
+    snprintf(where, sizeof where, "%s%s%s", tw ? "Twitch" : "", tw && yt ? " + " : "", yt ? "YouTube" : "");
+    if (err) http_reply_json(r, 400, msg_json(0, err));
     else if (streamer_start(&c) != 0) http_reply_json(r, 409, msg_json(0, "already streaming"));
     else {
-      notify(test ? "Twitch test stream started" : "Streaming to Twitch");
-      http_reply_json(r, 200, msg_json(1, test ? "test stream starting" : "going live"));
+      if (tw && test) snprintf(m, sizeof m, "%s started (Twitch as a test stream)", where);
+      else snprintf(m, sizeof m, "Streaming to %s", where);
+      notify("%s", m);
+      http_reply_json(r, 200, msg_json(1, tw && test ? "starting (Twitch test stream)" : "going live"));
     }
     memset(&c, 0, sizeof c);
   } else if (post && !strcmp(q->path, "/api/stream/stop")) {
@@ -383,6 +461,11 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "auto_category"))) g_set.auto_category = cJSON_IsTrue(x);
     if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "test_mode"))) g_set.test_mode = cJSON_IsTrue(x);
     if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "auto_brb"))) g_set.auto_brb = cJSON_IsTrue(x);
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "twitch_on"))) g_set.twitch_on = cJSON_IsTrue(x);
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "youtube_on"))) g_set.youtube_on = cJSON_IsTrue(x);
+    if (cJSON_IsString(x = cJSON_GetObjectItem(body, "yt_ingest")) &&
+        (!strncmp(x->valuestring, "rtmp://", 7) || !strncmp(x->valuestring, "rtmps://", 8)))
+      snprintf(g_set.yt_ingest, sizeof g_set.yt_ingest, "%s", x->valuestring);
     streamer_set_auto_brb(g_set.auto_brb);
     settings_save_locked();
     pthread_mutex_unlock(&g_smtx);
@@ -396,6 +479,18 @@ static void handle(const http_req_t *q, http_resp_t *r) {
       snprintf(v->stream_key, sizeof v->stream_key, "%s", k);
       twitch_vault_unlock(1);
       http_reply_json(r, 200, msg_json(1, "stream key saved (encrypted)"));
+    }
+  } else if (post && !strcmp(q->path, "/api/youtube/streamkey")) {
+    const char *k = body ? jget(body, "key") : NULL;
+    if (k && !k[0]) {
+      yt_key_save("");
+      http_reply_json(r, 200, msg_json(1, "YouTube stream key removed"));
+    } else if (!k || strlen(k) < 10 || strlen(k) > 120 || strchr(k, ' ')) {
+      http_reply_json(r, 400, msg_json(0, "that doesn't look like a YouTube stream key"));
+    } else if (yt_key_save(k) != 0) {
+      http_reply_json(r, 500, msg_json(0, "could not save the key"));
+    } else {
+      http_reply_json(r, 200, msg_json(1, "YouTube stream key saved (encrypted)"));
     }
   } else if (post && !strcmp(q->path, "/api/twitch/client")) {
     const char *c = body ? jget(body, "client_id") : NULL;
@@ -527,6 +622,10 @@ out:
 }
 
 int main(void) {
+  /* A peer that closes its connection (Twitch/YouTube ingest, a browser)
+   * must become a write error the reconnect logic handles, not SIGPIPE,
+   * which would kill the whole daemon. */
+  signal(SIGPIPE, SIG_IGN);
   mkdir(DIR, 0755);
   log_open(DIR "/daemon.log");
   slog("twitch-ng v%s starting\n", VERSION);
@@ -534,6 +633,11 @@ int main(void) {
   settings_load();
   streamer_set_auto_brb(g_set.auto_brb);
   import_old_key();
+  {
+    char k[128];
+    g_yt_key_set = yt_key_load(k, sizeof k) == 0;
+    memset(k, 0, sizeof k);
+  }
   if (http_server_start(PORT, handle) != 0) {
     notify("twitch-ng: port %d busy (already running?)", PORT);
     log_close();

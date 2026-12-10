@@ -1,29 +1,33 @@
 # twitch-ng for PS5
 
-Stream your jailbroken PS5 straight to Twitch, with no PSN account link, no
-capture card and no PC in the middle. A payload runs on the console, captures
-the screen and game audio, and sends them to Twitch over an encrypted
-connection. You control it from your phone's browser.
+Stream your jailbroken PS5 straight to Twitch, YouTube, or both at once, with
+no PSN account link, no capture card and no PC in the middle. A payload runs on
+the console, captures the screen and game audio, and sends them over an
+encrypted connection. You control it from your phone's browser.
 
 > Not affiliated with Sony Interactive Entertainment or Twitch. "PlayStation"
 > and "PS5" are trademarks of Sony; "Twitch" is a trademark of Twitch
-> Interactive. Use at your own risk, and follow Twitch's Terms of Service and
-> Community Guidelines.
+> Interactive; "YouTube" is a trademark of Google. Use at your own risk, and
+> follow each platform's Terms of Service and Community Guidelines.
 
 ## Features
 
 - **1080p at 59.94 fps**, H.264 video at up to 6 Mbps plus AAC stereo audio
   at 160 kbps, sent over RTMPS (encrypted) or plain RTMP.
+- **Twitch, YouTube, or both at once**: the PS5 encodes once and sends the
+  same stream to each. Each destination has its own connection and reconnects
+  on its own, so a problem on one never interrupts the other.
 - **Control page on your phone**: Go live, stop, and watch health stats
   (fps, bitrate, dropped frames, viewers).
 - **"Be right back" screen**: shows automatically when you leave the game
   (Home screen, other apps) or when a game blocks capture, so viewers never see
   your menus. There's also a manual button.
-- **Title and category**: set them from the page, or let the category follow
-  the game you're playing.
-- **Chat and moderation**: read and send chat; delete messages, time out, ban
-  and unban; chat settings, stream markers, raids and shoutouts.
-- **Your secrets stay on the console**: the stream key and Twitch login are
+- **Title and category** (Twitch): set them from the page, or let the category
+  follow the game you're playing.
+- **Chat and moderation** (Twitch): read and send chat; delete messages, time
+  out, ban and unban; chat settings, stream markers, raids and shoutouts. For
+  YouTube, use YouTube Studio for the title and chat.
+- **Your secrets stay on the console**: the stream keys and Twitch login are
   stored encrypted and tied to your PS5, so a copied file is useless elsewhere.
 - **Recovers on its own**: reconnects if the network drops, and the control
   page comes back after rest mode.
@@ -33,11 +37,14 @@ connection. You control it from your phone's browser.
 - A jailbroken PS5 that can load ELF payloads (for example with an ELF loader,
   Payload Manager, or an autoloader). Tested on firmware **13.60**; other
   versions may work but are untested.
-- A Twitch account with **two-factor authentication** turned on (Twitch
-  requires it to create the app in step 3 below).
+- For Twitch: an account with **two-factor authentication** turned on (Twitch
+  requires it to create the app in step 1 below).
+- For YouTube: a channel with live streaming enabled. The first time, YouTube
+  asks you to verify the channel, and it can take up to 24 hours to turn on.
 - A phone or PC on the same home network as the PS5.
 - Enough upload speed: about 7 Mbps for the default 6 Mbps quality, or about
-  4 Mbps for the lowest (3 Mbps) setting.
+  4 Mbps for the lowest (3 Mbps) setting. Streaming to both Twitch and YouTube
+  sends the stream twice, so double it.
 
 ## Install
 
@@ -57,7 +64,10 @@ When it starts, the PS5 shows a "Twitch control page" notification. Open
 
 ## First-time setup
 
-Open the control page and go to the **Setup** tab.
+Open the control page and go to the **Setup** tab. Under **Where to stream**,
+turn on Twitch, YouTube, or both, then set up each one you use.
+
+### Twitch
 
 1. **Create a Twitch app** (one time, free). Open
    [dev.twitch.tv/console/apps/create](https://dev.twitch.tv/console/apps/create)
@@ -85,6 +95,30 @@ page: `channel:manage:broadcast` (title, category, markers),
 
 To try it without going public, turn on **Test mode** in the Setup tab first.
 Twitch then treats the stream as a bandwidth test that viewers can't see.
+(Test mode only applies to Twitch.)
+
+### YouTube
+
+1. In [YouTube Studio](https://studio.youtube.com), choose
+   **Create → Go live → Stream**.
+2. Copy the **Stream key** and paste it into the YouTube card on the Setup
+   tab. It's stored encrypted on the PS5.
+3. With YouTube's default settings (Auto-start on), the stream goes live as
+   soon as the video arrives. Set the title, privacy (public, unlisted,
+   private) and chat in YouTube Studio or the YouTube Studio app.
+
+To test without going public, set the stream to **Private** or **Unlisted** in
+YouTube Studio first.
+
+### Streaming to both
+
+Turn on both under **Where to stream**, and **Go live** sends to each. The
+Health card shows every destination's state, bitrate and reconnects. Twitch's
+[simulcasting guidelines](https://help.twitch.tv/s/article/simulcasting-guidelines)
+allow this (unless you've signed an exclusivity agreement), as long as Twitch's
+quality is as good as elsewhere (it's the same stream here) and you don't use
+Twitch to send viewers to the other stream: no links, titles, chat commands or
+panels promoting it.
 
 ## Using it
 
@@ -94,7 +128,7 @@ Twitch then treats the stream as a bandwidth test that viewers can't see.
 | **Channel** | Stream title, category search, auto-category on/off, stream markers |
 | **Chat** | Live chat with badges. Tap a message to delete it, time the user out, or ban them |
 | **Mod** | Chat modes (slow, followers-only, subscribers-only, emote-only, unique messages), clear chat, raids, shoutouts, unban, who's in chat |
-| **Setup** | Twitch login, stream key, video bitrate, server, test mode, automatic "Be right back" |
+| **Setup** | Where to stream (Twitch, YouTube or both), stream keys, Twitch login, video bitrate, servers, test mode, automatic "Be right back" |
 
 Settings save as soon as you change them and are kept across restarts.
 
@@ -118,12 +152,13 @@ reverse proxy on your home network, the standard build's preview works.
 - **The control page has no password.** Anyone on your network can open it.
   Keep port 8098 on your home network only: never forward it on your router
   or expose it to the internet.
-- The stream key and Twitch tokens are encrypted on the console
-  (`/data/twitch-ng/vault.bin`) with a key derived from that console's ID.
+- The stream keys and Twitch tokens are encrypted on the console
+  (`/data/twitch-ng/vault.bin` and `youtube.bin`) with a key derived from
+  that console's ID.
 - Twitch login uses Twitch's device-code flow with a public client, so there's
   no client secret to protect.
-- The connection to Twitch is verified against Twitch's certificate
-  authorities and hostnames.
+- Encrypted connections are verified against the certificate authorities
+  Twitch and YouTube use, and against the server's hostname.
 
 ## Troubleshooting
 
@@ -144,9 +179,14 @@ from the console and searches Twitch's categories for it. The Channel tab
 shows what happened (for example "no Twitch category found"). If there's no
 match, set the category by hand there.
 
+**YouTube says "server refused to publish".** The YouTube stream key is wrong
+or was reset in YouTube Studio, or live streaming isn't enabled on the channel
+yet (it can take up to 24 hours the first time). Paste the current key again.
+
 **The stream stutters or drops frames.** Lower the bitrate in the Setup tab,
-or use a wired connection. The Health card shows the upload rate and how many
-frames were dropped.
+or use a wired connection. When streaming to both, your upload has to carry
+the stream twice; the Health card shows each destination's upload rate and
+dropped frames, so you can see which one is struggling.
 
 **Logs.** The daemon writes `/data/twitch-ng/daemon.log` on the PS5, which you
 can read over your FTP server.
@@ -174,7 +214,7 @@ faac for your PC, which the tests in `tools/host_*.c` use.
 | Path | What it is |
 |---|---|
 | `twitch-ng/` | The daemon (`main.c`) and the control page (`web/index.html`, embedded at build time) |
-| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS, TLS, Twitch API, encrypted vault, game and focus detection, HTTP server |
+| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS (one connection per destination), TLS, Twitch API, encrypted vault, game and focus detection, HTTP server |
 | `assets/` | The "Be right back" clip |
 | `tools/` | Dependency script, page embedder, clip generator, PC-side tests |
 | `third_party/cjson/` | cJSON (vendored); faac is fetched by `tools/fetch-deps.sh` |

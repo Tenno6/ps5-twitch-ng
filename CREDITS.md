@@ -15,8 +15,8 @@ below say what applies if you **share** the source or the `.elf` files.
 | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) | Toolchain and runtime linked into every payload | GPLv3+ (files in `include/freebsd` are BSD) | in the SDK |
 
 Root certificates in `common/ca_roots.h` (Amazon Root CA 1, Starfield Services
-Root CA G2) are public CA certificates, copied from the Ubuntu
-`ca-certificates` bundle. The "Be right back" clip (`assets/`) was rendered
+Root CA G2, GTS Root R1, GTS Root R4) are public CA certificates, copied from
+the Ubuntu `ca-certificates` bundle. The "Be right back" clip (`assets/`) was rendered
 with the DejaVu Sans font.
 
 ## If you publish this

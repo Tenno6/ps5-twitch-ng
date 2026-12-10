@@ -3,11 +3,29 @@
 
 /* Start/stop the PS5 -> RTMP(S) stream in background threads. */
 
+#define STREAMER_MAX_OUT 2
+
+/* One encode goes to every destination; each has its own connection, queue,
+ * congestion handling and reconnects, so a slow one can't hold back another. */
 typedef struct {
+  char name[16];   /* "twitch", "youtube" (log lines and status) */
   char url[256];   /* rtmps://ingest.global-contribute.live-video.net/app */
-  char key[160];   /* stream key (+ "?bandwidthtest=true" for a test); wiped after use */
+  char key[160];   /* stream key (+ "?bandwidthtest=true" for a Twitch test); wiped after use */
+} streamer_dest_t;
+
+typedef struct {
+  streamer_dest_t out[STREAMER_MAX_OUT];
+  int n_out;
   long bitrate_kbps;
 } streamer_cfg_t;
+
+typedef struct {
+  char name[16];
+  int connected, tls;
+  long reconnects, video_dropped, queue_ms;
+  double kbps;
+  char last_error[160];
+} streamer_out_status_t;
 
 typedef struct {
   int running, connected, tls, paused;
@@ -16,6 +34,11 @@ typedef struct {
   long uptime_s, frames, reconnects, video_dropped, queue_ms, silence_chunks, audio_errors, pauses;
   double fps, kbps, audio_s;
   char last_error[160];
+  /* Per destination. The fields above add them up: connected = any is up,
+   * tls = every connected one is encrypted, kbps and counts are totals,
+   * queue_ms is the largest. */
+  int n_out;
+  streamer_out_status_t out[STREAMER_MAX_OUT];
 } streamer_status_t;
 
 int streamer_start(const streamer_cfg_t *cfg); /* -1 if already running */
