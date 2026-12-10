@@ -317,6 +317,100 @@ static void *video_thread(void *arg) {
 
 /* ---------------- audio ---------------- */
 
+#ifdef MIX_DEBUG
+/* Diagnostics (debug builds only): once a second, how long each audio read
+ * waited, the counter step per read and the gap between the two feeds'
+ * counters, counter jumps, time spent outside the reads, and the mixer state. */
+static long mix_dbg_us(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000000L + ts.tv_nsec / 1000L;
+}
+static void mix_dbg_read(int dual, int n, int n2, const uint8_t *i1, const uint8_t *i2, long w1, long w2, mic_mix_t *mx) {
+  static long win_start, reads, w1sum, w1max, w2sum, w2max, jumps1, jumps2, other_sum, other_max, last_end;
+  static uint64_t prev1, prev2;
+  static int have1, have2;
+  static long gapmin = 1L << 40, gapmax = -(1L << 40), n1min = 1 << 30, n1max, n2min = 1 << 30, n2max;
+  long now = mix_dbg_us();
+  if (!win_start) win_start = now;
+  if (last_end) {
+    long other = now - w1 - w2 - last_end; /* time between reads (mixing, encoding, muxing) */
+    other_sum += other;
+    if (other > other_max) other_max = other;
+  }
+  last_end = now;
+  reads++;
+  w1sum += w1; if (w1 > w1max) w1max = w1;
+  w2sum += w2; if (w2 > w2max) w2max = w2;
+  uint64_t c1 = info_counter(i1), c2 = dual && n2 > 0 ? info_counter(i2) : 0;
+  if (n > 0) {
+    if (have1 && c1 != prev1 + (uint64_t)n * 5) jumps1++;
+    prev1 = c1; have1 = 1;
+    if (n < n1min) n1min = n; if (n > n1max) n1max = n;
+  }
+  if (dual && n2 > 0) {
+    if (have2 && c2 != prev2 + (uint64_t)n2 * 5) jumps2++;
+    prev2 = c2; have2 = 1;
+    long gap = (long)((int64_t)(c1 - c2) / 5);
+    if (gap < gapmin) gapmin = gap; if (gap > gapmax) gapmax = gap;
+    if (n2 < n2min) n2min = n2; if (n2 > n2max) n2max = n2;
+  }
+  if (now - win_start >= 1000000L) {
+    mic_mix_stats_t ms = {0};
+    if (mx) mic_mix_stats(mx, &ms);
+    slog("[mixdbg] reads %ld | wait mix avg %.1f max %.1f ms, game avg %.1f max %.1f ms | other avg %.2f max %.2f ms | "
+         "frames mix %ld-%ld game %ld-%ld | jumps %ld/%ld | gap(mix-game) %ld..%ld samples | lag %d off %d k %.3f cancel %.0f "
+         "fb %d resyncs %ld relags %ld voice %d mic %.0f\n",
+         reads, w1sum / 1000.0 / reads, w1max / 1000.0, w2sum / 1000.0 / reads, w2max / 1000.0, other_sum / 1000.0 / reads,
+         other_max / 1000.0, n1min, n1max, n2min, n2max, jumps1, jumps2, gapmin, gapmax, ms.lag, ms.offset,
+         ms.game_in_mix, ms.cancel_db, ms.fallback, ms.resyncs, ms.relags, ms.voice, ms.mic_db);
+    win_start = now; reads = w1sum = w1max = w2sum = w2max = jumps1 = jumps2 = other_sum = other_max = 0;
+    gapmin = 1L << 40; gapmax = -(1L << 40); n1min = n2min = 1 << 30; n1max = n2max = 0;
+  }
+}
+#endif
+
+#ifdef MIX_DEBUG
+#ifndef MIX_DEBUG_DIR
+#define MIX_DEBUG_DIR "/data/twitch-ng/mixdump"
+#endif
+/* The first 10 s of both raw feeds with their counters, to replay on a PC
+ * (p0.f32 / p5.f32 interleaved stereo float, reads.csv like duck-probe's). */
+static void mix_dbg_dump(int dual, int n, int n2, const uint8_t *i1, const uint8_t *i2, const float *a, const float *b) {
+  static FILE *f0, *f5, *fc;
+  static int state; /* 0 not started, 1 recording, 2 done */
+  static long start;
+  if (state == 2 || !dual) return;
+  long now = mix_dbg_us();
+  if (state == 0) {
+    mkdir(MIX_DEBUG_DIR, 0755);
+    f0 = fopen(MIX_DEBUG_DIR "/p0.f32", "wb");
+    f5 = fopen(MIX_DEBUG_DIR "/p5.f32", "wb");
+    fc = fopen(MIX_DEBUG_DIR "/reads.csv", "w");
+    if (!f0 || !f5 || !fc) { state = 2; return; }
+    fputs("profile,t_us,frames,info_hex\n", fc);
+    start = now;
+    state = 1;
+  }
+  char hex[33];
+  if (n > 0) {
+    fwrite(a, sizeof(float) * 2, (size_t)n, f0);
+    for (int k = 0; k < 16; k++) snprintf(hex + 2 * k, 3, "%02x", i1[k]);
+    fprintf(fc, "0,%ld,%d,%s\n", now - start, n, hex);
+  }
+  if (n2 > 0) {
+    fwrite(b, sizeof(float) * 2, (size_t)n2, f5);
+    for (int k = 0; k < 16; k++) snprintf(hex + 2 * k, 3, "%02x", i2[k]);
+    fprintf(fc, "5,%ld,%d,%s\n", now - start, n2, hex);
+  }
+  if (now - start > 10000000L) {
+    fclose(f0); fclose(f5); fclose(fc);
+    slog("[mixdbg] 10 s of raw feeds saved in " MIX_DEBUG_DIR "\n");
+    state = 2;
+  }
+}
+#endif
+
 static void *audio_thread(void *arg) {
   (void)arg;
   static float pcm[4096 * 2], pcm2[4096 * 2], mixed[4096 * 2];
@@ -412,9 +506,19 @@ static void *audio_thread(void *arg) {
       }
     }
     uint8_t info[16], info2[16];
+#ifdef MIX_DEBUG
+    long dbg_t0 = mix_dbg_us();
+#endif
     int n = stream_avcap_read_audio_pcm(c, pcm, 4096, info);
+#ifdef MIX_DEBUG
+    long dbg_t1 = mix_dbg_us();
+#endif
     int n2 = 0;
     if (dual && n >= 0) n2 = stream_avcap_read_audio2_pcm(c, pcm2, 4096, info2);
+#ifdef MIX_DEBUG
+    mix_dbg_read(dual, n, n2, info, info2, dbg_t1 - dbg_t0, mix_dbg_us() - dbg_t1, mx);
+    mix_dbg_dump(dual, n, n2, info, info2, pcm, pcm2);
+#endif
     if (n < 0 && ++consecutive >= 3) {
       stream_avcap_reset_audio(c);
       if (dual) stream_avcap_reset_audio2(c);

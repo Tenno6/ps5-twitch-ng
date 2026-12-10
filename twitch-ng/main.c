@@ -41,9 +41,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "7.2-faac-nopreview"
+#define VERSION "7.3-faac-nopreview"
 #else
-#define VERSION "7.2-faac"
+#define VERSION "7.3-faac"
 #endif
 
 /* ---------------- settings ---------------- */
