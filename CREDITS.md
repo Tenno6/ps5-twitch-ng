@@ -42,4 +42,15 @@ with the DejaVu Sans font.
 - [MediaMTX](https://github.com/bluenviron/mediamtx) and
   [FFmpeg](https://ffmpeg.org/): test server and relay during development, not
   part of the payload.
-- Twitch's developer documentation for the Device Code login and Helix API.
+- Microphone research (nothing copied): [TokenStation5 PR #19](https://github.com/ThatRetiredDude/TokenStation5/pull/19)
+  (DualSense mic through libSceAudioIn from a title on 13.60),
+  [ps5upload `apps/play/docs/MIC.md`](https://github.com/phantomptr/ps5upload)
+  and [PS5_PayloadSDK issue #2](https://github.com/renan-marcel/PS5_PayloadSDK/issues/2)
+  (why a payload can't open the mic: no app identity), and shadPS4's
+  `audioin` (call signatures and error codes). That led to using the PS5's own
+  clip mix through libSceAvcap2 instead.
+- [PlayBridge](https://github.com/ramalhoboss/PlayBridge) and
+  [BVRE-PS5](https://github.com/Diner0l/BVRE-PS5): their notes on the
+  libSceAvcap2 encoder parameter block (labels only; nothing copied).
+- Twitch's developer documentation for the Device Code login and Helix API;
+  YouTube's live-encoder and RTMPS guidance; Google's root certificate list.

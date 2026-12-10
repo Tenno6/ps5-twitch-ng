@@ -33,6 +33,9 @@ encrypted connection. You control it from your phone's browser.
   YouTube, use YouTube Studio for the title and chat.
 - **Your secrets stay on the console**: the stream keys and Twitch login are
   stored encrypted and tied to your PS5, so a copied file is useless elsewhere.
+- **Works with Y2JB setups**: if your console's DNS blocks YouTube (as Y2JB
+  needs), the stream server alone can be looked up through another DNS
+  server, while the YouTube app stays blocked.
 - **Recovers on its own**: reconnects if the network drops, and the control
   page comes back after rest mode.
 
@@ -61,6 +64,12 @@ encrypted connection. You control it from your phone's browser.
    background until you power off or reboot the console.
 3. To start it automatically after each jailbreak, add it to your
    autoloader's list.
+
+**Updating to a new version:** reboot the PS5 (a full restart, not rest
+mode), jailbreak as usual, and load the new `.elf` instead of the old one, or
+replace the file your autoloader starts. Don't load a new version on top of a
+running one after the console has been in rest mode: in testing, swapping
+payloads after a rest-mode wake once shut the console off.
 
 When it starts, the PS5 shows a "Twitch control page" notification. Open
 `http://<your PS5's IP address>:8098` on your phone. Find the IP in
@@ -130,6 +139,11 @@ YouTube Studio first.
    tab's mic meter shows that level), how fast the game dips, how long it
    holds through pauses, and how fast it comes back, with a reset button.
    Changes apply live.
+
+Tested with a USB headset (a wireless headset's USB dongle). A headset on the
+controller and the controller's own mic go through the same PS5 mix, so they
+should behave the same. The PS5 setting in step 1 also puts your mic into the
+PS5's own saved clips; turn it off again if you don't want that.
 
 How it works: a payload can't open the mic directly (the PS5 only allows that
 for apps), so this reads two of the PS5's capture feeds at once: the clip mix
@@ -217,6 +231,25 @@ server that doesn't block YouTube, such as `1.1.1.1`, `8.8.8.8` or your
 router's address. Only the stream server's address is looked up there; the
 console's own DNS, and so the YouTube app, stays blocked.
 
+**My voice isn't in the stream.** Check the PS5 setting in
+[Microphone](#microphone) step 1 (**Include Your Mic's Audio**), the input
+device in **Settings → Sound → Microphone**, and that the mic isn't muted on
+the controller or headset. On the Stream tab, the mic meter should move while
+you talk.
+
+**The mic meter says "mic (no ducking)".** The game feed couldn't be opened
+next to the mic mix, so the stream sends the PS5's own mix (your voice is in
+it, the game is a bit quieter and doesn't dip). It tries again every 30 s.
+
+**The mic meter says "not lining up: plain mix".** The two feeds stopped
+matching, so, rather than playing the game twice, the stream sends the PS5's
+own mix until they match again. If it stays that way, stop and start the
+stream.
+
+**The game dips when I'm not talking** (fans, TV sound, keyboard). Under
+**Fine-tune ducking**, move **Sensitivity** right until the white mark on the
+mic meter sits just above where the meter rests while you're quiet.
+
 **YouTube says "server refused to publish".** The YouTube stream key is wrong
 or was reset in YouTube Studio, or live streaming isn't enabled on the channel
 yet (it can take up to 24 hours the first time). Paste the current key again.
@@ -226,8 +259,10 @@ or use a wired connection. When streaming to both, your upload has to carry
 the stream twice; the Health card shows each destination's upload rate and
 dropped frames, so you can see which one is struggling.
 
-**Logs.** The daemon writes `/data/twitch-ng/daemon.log` on the PS5, which you
-can read over your FTP server.
+**Logs.** The daemon writes `/data/twitch-ng/daemon.log` on the PS5 (it keeps
+adding to it and starts a new file past 512 KB, keeping the previous one as
+`daemon.log.1`), plus `boot.log`, one line per startup step, which shows how
+far it got if a start ever fails. Read them over your FTP server.
 
 ## Building from source
 
@@ -252,9 +287,9 @@ faac for your PC, which the tests in `tools/host_*.c` use.
 | Path | What it is |
 |---|---|
 | `twitch-ng/` | The daemon (`main.c`) and the control page (`web/index.html`, embedded at build time) |
-| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS (one connection per destination), TLS, Twitch API, encrypted vault, game and focus detection, HTTP server |
+| `common/` | Capture, AAC encoding, FLV muxing, RTMP/RTMPS (one connection per destination), TLS, Twitch API, encrypted vault, game and focus detection, HTTP server, mic separation and ducking (`mic_mix.c`), DNS fallback (`net_resolve.c`) |
 | `assets/` | The "Be right back" clip |
-| `tools/` | Dependency script, page embedder, clip generator, PC-side tests |
+| `tools/` | Dependency script, page embedder, clip generator, PC-side tests (`host_rtmp_test.c` can send to one or two destinations) |
 | `third_party/cjson/` | cJSON (vendored); faac is fetched by `tools/fetch-deps.sh` |
 
 ## License
