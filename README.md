@@ -179,6 +179,15 @@ from the console and searches Twitch's categories for it. The Channel tab
 shows what happened (for example "no Twitch category found"). If there's no
 match, set the category by hand there.
 
+**YouTube: "points to 127.0.0.1 (or 0.0.0.0) on this PS5's DNS".** Your
+console's DNS blocks YouTube, which is common with Y2JB (it needs the YouTube
+app kept offline), whether the block is set on the console, in a DNS payload
+such as nanoDNS, or on your network. That also blocks the YouTube stream
+server. On the Setup tab, under **DNS server for streaming**, enter a DNS
+server that doesn't block YouTube, such as `1.1.1.1`, `8.8.8.8` or your
+router's address. Only the stream server's address is looked up there; the
+console's own DNS, and so the YouTube app, stays blocked.
+
 **YouTube says "server refused to publish".** The YouTube stream key is wrong
 or was reset in YouTube Studio, or live streaming isn't enabled on the channel
 yet (it can take up to 24 hours the first time). Paste the current key again.

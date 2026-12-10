@@ -202,6 +202,9 @@ a{color:#bf94ff}
       <li>Set the title, privacy and chat in YouTube Studio or the YouTube Studio app.</li>
     </ol>
     <button id="rmytkey" class="b" style="display:none">Remove YouTube key</button>
+    <label for="sdns" style="margin-top:12px">DNS server for streaming (optional)</label>
+    <div class="row"><input id="sdns" autocomplete="off" inputmode="decimal" placeholder="e.g. 1.1.1.1" style="flex:1"><button id="savesdns" class="b">Save</button></div>
+    <div class="muted" style="margin-top:6px">Only needed if your PS5's DNS blocks YouTube (common with Y2JB, whether set on the console, in a DNS payload like nanoDNS, or on your network), which also blocks streaming to it. Enter a DNS server that doesn't block YouTube: a public one such as 1.1.1.1 or 8.8.8.8, or your router's address. Only the streaming server's address is looked up there; the rest of the console, including the YouTube app, keeps its DNS, so the jailbreak stays protected.</div>
   </div>
   <div class="card">
     <h2>Quality</h2>
@@ -303,6 +306,7 @@ async function refresh(){
   $('#acct').innerHTML=tw.logged_in?('Logged in as <b>'+esc(tw.display_name||tw.login)+'</b>'):(tw.client_id_set?'Client ID saved. Log in below.':'Not connected.');
   $('#clientbox').style.display=tw.logged_in?'none':'block';$('#loginbox').style.display=(!tw.logged_in&&tw.client_id_set)?'block':'none';$('#logout').style.display=tw.logged_in?'inline-block':'none';
   if(!document.activeElement||!['bitrate','ingest','ytingest'].includes(document.activeElement.id)){$('#bitrate').value=String(se.bitrate_kbps);$('#ingest').value=se.ingest;$('#ytingest').value=se.yt_ingest}
+  if(document.activeElement!==$('#sdns'))$('#sdns').value=se.stream_dns||'';
   $('#testmode').checked=se.test_mode;$('#autocat').checked=se.auto_category;$('#autobrb').checked=se.auto_brb;
   const brb=$('#brb');brb.style.display=st.running?'block':'none';brb.textContent=st.brb_manual?'Back to the game':'Be right back';brb.className='b big '+(st.brb_manual?'pri':'');
   if(tw.login&&chatChan!==tw.login)startChat(tw.login);
@@ -323,6 +327,7 @@ $('#ytingest').onchange=()=>saveSet({yt_ingest:$('#ytingest').value},'YouTube se
 $('#twon').onchange=()=>saveSet({twitch_on:$('#twon').checked},$('#twon').checked?'Twitch on (next stream)':'Twitch off (next stream)');
 $('#yton').onchange=()=>saveSet({youtube_on:$('#yton').checked},$('#yton').checked?'YouTube on (next stream)':'YouTube off (next stream)');
 $('#saveytkey').onclick=async()=>{const k=$('#ytkey').value.trim();if(!k)return;if(await act('/api/youtube/streamkey',{key:k}))$('#ytkey').value='';refresh()};
+$('#savesdns').onclick=()=>saveSet({stream_dns:$('#sdns').value.trim()},$('#sdns').value.trim()?'Streaming DNS saved':'Streaming DNS off');
 $('#rmytkey').onclick=async()=>{if(!confirm('Remove the saved YouTube stream key?'))return;await act('/api/youtube/streamkey',{key:''});refresh()};
 $('#savecid').onclick=async()=>{await act('/api/twitch/client',{client_id:$('#cid').value.trim()});refresh()};
 $('#login').onclick=async()=>{const j=await act('/api/twitch/login',{},'Approve the code on twitch.tv/activate');if(!j)return;showCode(j);pollLogin()};

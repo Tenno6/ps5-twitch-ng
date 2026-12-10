@@ -2,8 +2,10 @@
  * replays a capture-dump recording in real time, looping, for <seconds>,
  * to one or more destinations at once (the same fan-out as common/streamer.c).
  * Usage: host_rtmp_test <capture dir> <seconds> <rtmp[s]://host/app> <key> [<url2> <key2>]
+ * STREAM_DNS=<ip> sets the fallback DNS server, as the daemon's setting does.
  * Build with -DTLS_HOST_OPENSSL ... -lssl -lcrypto. */
 #include "av_mux.h"
+#include "net_resolve.h"
 #include "stream_log.h"
 #include "stream_out.h"
 
@@ -74,6 +76,7 @@ static int load_csv(const char *path, row_t *rows, int video) {
 int main(int argc, char **argv) {
   static row_t vr[200000], ar[200000];
   signal(SIGPIPE, SIG_IGN); /* as the daemon does: a closed peer is an error, not a kill */
+  if (getenv("STREAM_DNS")) net_set_dns_fallback(getenv("STREAM_DNS")); /* like the daemon's setting */
   char p[1024];
   long vlen, alen;
   if (argc < 5 || argc % 2 == 0 || (argc - 3) / 2 > MAX_OUT) {

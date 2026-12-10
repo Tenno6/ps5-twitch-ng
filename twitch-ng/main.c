@@ -13,12 +13,14 @@
 #include "cJSON.h"
 #include "game_detect.h"
 #include "http_server.h"
+#include "net_resolve.h"
 #include "https.h"
 #include "stream_log.h"
 #include "streamer.h"
 #include "twitch_api.h"
 #include "web_index.h"
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -37,9 +39,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "6-faac-nopreview"
+#define VERSION "6.2-faac-nopreview"
 #else
-#define VERSION "6-faac"
+#define VERSION "6.2-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -54,7 +56,8 @@ static struct {
   int twitch_on;  /* destinations: one encode goes to each that is on */
   int youtube_on;
   char yt_ingest[256];
-} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS};
+  char stream_dns[16]; /* optional DNS server for the stream servers (YouTube is blocked in DNS on Y2JB setups) */
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, ""};
 
 static volatile int g_yt_key_set; /* youtube.bin holds a key */
 
@@ -68,6 +71,7 @@ static void settings_save_locked(void) {
   cJSON_AddBoolToObject(j, "twitch_on", g_set.twitch_on);
   cJSON_AddBoolToObject(j, "youtube_on", g_set.youtube_on);
   cJSON_AddStringToObject(j, "yt_ingest", g_set.yt_ingest);
+  cJSON_AddStringToObject(j, "stream_dns", g_set.stream_dns);
   char *s = cJSON_Print(j);
   FILE *f = fopen(SETTINGS ".tmp", "w");
   if (f && s) {
@@ -99,6 +103,8 @@ static void settings_load(void) {
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "twitch_on"))) g_set.twitch_on = cJSON_IsTrue(x);
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "youtube_on"))) g_set.youtube_on = cJSON_IsTrue(x);
   if (cJSON_IsString(x = cJSON_GetObjectItem(j, "yt_ingest"))) snprintf(g_set.yt_ingest, sizeof g_set.yt_ingest, "%s", x->valuestring);
+  if (cJSON_IsString(x = cJSON_GetObjectItem(j, "stream_dns")) && net_set_dns_fallback(x->valuestring) == 0)
+    snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
   cJSON_Delete(j);
 }
 
@@ -306,6 +312,7 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(se, "twitch_on", g_set.twitch_on);
   cJSON_AddBoolToObject(se, "youtube_on", g_set.youtube_on);
   cJSON_AddStringToObject(se, "yt_ingest", g_set.yt_ingest);
+  cJSON_AddStringToObject(se, "stream_dns", g_set.stream_dns);
   pthread_mutex_unlock(&g_smtx);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
@@ -374,9 +381,14 @@ static const char *jget(cJSON *j, const char *k) {
   return cJSON_IsString(x) ? x->valuestring : NULL;
 }
 
+static void boot_mark(const char *step); /* below main()'s helpers */
+
 static void *quit_later(void *arg) {
   (void)arg;
   sleep(1); /* let the reply go out */
+  slog("[http] exiting\n");
+  log_sync();
+  boot_mark("quit: exiting");
   log_close();
   exit(0);
   return NULL;
@@ -466,6 +478,14 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     if (cJSON_IsString(x = cJSON_GetObjectItem(body, "yt_ingest")) &&
         (!strncmp(x->valuestring, "rtmp://", 7) || !strncmp(x->valuestring, "rtmps://", 8)))
       snprintf(g_set.yt_ingest, sizeof g_set.yt_ingest, "%s", x->valuestring);
+    if (cJSON_IsString(x = cJSON_GetObjectItem(body, "stream_dns"))) {
+      if (net_set_dns_fallback(x->valuestring) != 0) {
+        pthread_mutex_unlock(&g_smtx);
+        http_reply_json(r, 400, msg_json(0, "the DNS server must be an IPv4 address like 192.168.1.2, or empty"));
+        goto out;
+      }
+      snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
+    }
     streamer_set_auto_brb(g_set.auto_brb);
     settings_save_locked();
     pthread_mutex_unlock(&g_smtx);
@@ -621,23 +641,49 @@ out:
   cJSON_Delete(body);
 }
 
+/* Startup checkpoints in their own file (boot.log), written with plain
+ * open/write/fsync so each line is on disk before the next step runs. Older
+ * builds wipe daemon.log when they start; they never touch this file, so a
+ * crash during startup still shows the last step reached. */
+static void boot_mark(const char *step) {
+  char line[160];
+  int n = snprintf(line, sizeof line, "%ld v%s %s\n", (long)time(NULL), VERSION, step);
+  int fd = open(DIR "/boot.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0) return;
+  if (n > 0) write(fd, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+  fsync(fd);
+  close(fd);
+}
+
 int main(void) {
   /* A peer that closes its connection (Twitch/YouTube ingest, a browser)
    * must become a write error the reconnect logic handles, not SIGPIPE,
    * which would kill the whole daemon. */
-  signal(SIGPIPE, SIG_IGN);
   mkdir(DIR, 0755);
+  boot_mark("1 process started");
+  signal(SIGPIPE, SIG_IGN);
+  boot_mark("2 SIGPIPE ignored");
   log_open(DIR "/daemon.log");
   slog("twitch-ng v%s starting\n", VERSION);
+  log_sync(); /* startup checkpoints go straight to disk, so a crash shows the last step */
   twitch_init();
+  slog("[boot] secrets loaded\n");
+  log_sync();
+  boot_mark("3 secrets loaded");
   settings_load();
   streamer_set_auto_brb(g_set.auto_brb);
   import_old_key();
+  slog("[boot] settings loaded\n");
+  log_sync();
+  boot_mark("4 settings loaded");
   {
     char k[128];
     g_yt_key_set = yt_key_load(k, sizeof k) == 0;
     memset(k, 0, sizeof k);
   }
+  slog("[boot] YouTube key %s\n", g_yt_key_set ? "found" : "not set");
+  log_sync();
+  boot_mark("5 YouTube key checked");
   if (http_server_start(PORT, handle) != 0) {
     notify("twitch-ng: port %d busy (already running?)", PORT);
     log_close();
@@ -646,6 +692,9 @@ int main(void) {
   pthread_t w;
   pthread_create(&w, NULL, watcher, NULL);
   notify("Twitch control page: http://<PS5 IP>:%d", PORT);
+  slog("[boot] started\n");
+  log_sync();
+  boot_mark("6 control page up, all started");
   while (1) sleep(60);
   return 0;
 }

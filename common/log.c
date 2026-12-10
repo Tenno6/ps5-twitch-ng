@@ -7,6 +7,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef struct notify_request {
   char useless1[45];
@@ -17,7 +20,31 @@ int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
 static FILE *g_log;
 static pthread_mutex_t g_log_mtx = PTHREAD_MUTEX_INITIALIZER;
 
-void log_open(const char *path) { g_log = fopen(path, "w"); }
+/* Append, so a crash leaves the previous run's lines for the next boot to
+ * read; start a new file once it passes 512 KB (the old one becomes .1). */
+void log_open(const char *path) {
+  struct stat st;
+  if (stat(path, &st) == 0 && st.st_size > 512 * 1024) {
+    char old[300];
+    snprintf(old, sizeof old, "%s.1", path);
+    rename(path, old);
+  }
+  g_log = fopen(path, "a");
+  if (g_log) {
+    fprintf(g_log, "\n===== log opened (unix time %ld) =====\n", (long)time(NULL));
+    fflush(g_log);
+  }
+}
+
+/* Force what's logged so far onto the disk (for startup checkpoints). */
+void log_sync(void) {
+  pthread_mutex_lock(&g_log_mtx);
+  if (g_log) {
+    fflush(g_log);
+    fsync((fileno)(g_log)); /* the function, not the macro: no __isthreaded import */
+  }
+  pthread_mutex_unlock(&g_log_mtx);
+}
 
 void log_close(void) {
   pthread_mutex_lock(&g_log_mtx);

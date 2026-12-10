@@ -1,5 +1,7 @@
 #include "rtmp.h"
 
+#include "net_resolve.h"
+
 #include "stream_log.h"
 #include "tls.h"
 
@@ -425,20 +427,18 @@ rtmp_t *rtmp_publish(const char *url, const char *key) {
   }
   snprintf(r->tcurl, sizeof r->tcurl, "%s://%s:%d/%s", use_tls ? "rtmps" : "rtmp", host, port, r->app);
 
-  struct addrinfo hints, *res = NULL;
-  memset(&hints, 0, sizeof hints);
-  hints.ai_family = AF_INET;
-  hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) {
-    set_err(r, "DNS lookup failed");
+  struct sockaddr_in sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sin_family = AF_INET;
+  char via[48], derr[240];
+  if (net_resolve4(host, &sa.sin_addr, via, sizeof via, derr, sizeof derr) != 0) {
+    set_err(r, derr);
     return r;
   }
-  struct sockaddr_in sa = *(struct sockaddr_in *)res->ai_addr;
-  freeaddrinfo(res);
   sa.sin_port = htons((uint16_t)port);
   char ip[INET_ADDRSTRLEN];
   inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
-  slog("[rtmp] connecting to %s (%s:%d, %s), app '%s'\n", host, ip, port,
+  slog("[rtmp] connecting to %s (%s:%d via %s, %s), app '%s'\n", host, ip, port, via,
        use_tls ? "TLS" : "plain", r->app);
 
   r->fd = socket(AF_INET, SOCK_STREAM, 0);
