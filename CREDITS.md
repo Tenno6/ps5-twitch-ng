@@ -11,6 +11,7 @@ below say what applies if you **share** the source or the `.elf` files.
 |---|---|---|---|
 | [ps5-discord-ng](https://github.com/geodox/ps5-discord-ng) by geodox | Avcap2 capture (`common/stream_avcap.c`, copied and modified); game detection (`common/game_detect.c`, from `src/presence.c`); the approach and some declarations for loading the system TLS library (`common/tls.c`), the console-bound vault key (`common/vault.c`) and console notifications (`common/log.c`); each file says so at the top | MIT, Copyright (c) 2026 geodox | `common/LICENSE.ps5-discord-ng` |
 | [cJSON](https://github.com/DaveGamble/cJSON) | JSON in the control daemon | MIT, Copyright (c) 2009-2017 Dave Gamble and cJSON contributors | `third_party/cjson/LICENSE` |
+| [minih264](https://github.com/lieff/minih264) by lieff and contributors | H.264 encoder for custom scenes (`common/scene_enc.c`): turns a still picture into a looping clip | CC0-1.0 (public domain) | `third_party/minih264/LICENSE`; one change, noted in `third_party/minih264/SOURCE` |
 | [faac](https://github.com/FreewareAdvancedAudio/faac) 3.0.1 (Freeware Advanced Audio Coder; FAAC developers, see its `AUTHORS`) | AAC-LC audio encoder (`libfaac` only), statically linked | LGPL-2.1-or-later | `common/LICENSE.faac` |
 | [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) | Toolchain and runtime linked into every payload | GPLv3+ (files in `include/freebsd` are BSD) | in the SDK |
 

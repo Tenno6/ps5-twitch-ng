@@ -1,0 +1,4 @@
+minih264 (https://github.com/lieff/minih264), commit 5d2b0058143ae225a7eb9664bba1f7324ab4a098, CC0-1.0.
+Vendored with one change in minih264e.h: CPU_have_SSE2() returns 1 when
+MINIH264_ASSUME_SSE2 is defined, so the payload never runs the cpuid instruction
+(x86-64 always has SSE2).

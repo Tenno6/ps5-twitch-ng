@@ -3,8 +3,13 @@
  * to one or more destinations at once (the same fan-out as common/streamer.c).
  * Usage: host_rtmp_test <capture dir> <seconds> <rtmp[s]://host/app> <key> [<url2> <key2>]
  * STREAM_DNS=<ip> sets the fallback DNS server, as the daemon's setting does.
+ * SCENE=<file.scn> SCENE_EVERY=<s> switches between the game and that scene
+ * clip every <s> seconds, the way the daemon's "Be right back" pause does
+ * (scene frames at 59.94 fps, audio filled with silence, back to the game on
+ * its next keyframe). Link common/scene_enc.c for it.
  * Build with -DTLS_HOST_OPENSSL ... -lssl -lcrypto. */
 #include "av_mux.h"
+#include "scene_enc.h"
 #include "net_resolve.h"
 #include "stream_log.h"
 #include "stream_out.h"
@@ -104,6 +109,16 @@ int main(int argc, char **argv) {
     if (!up) usleep(100000);
   }
 
+  scene_clip_t sc = {0};
+  long scene_every = getenv("SCENE_EVERY") ? atol(getenv("SCENE_EVERY")) * 1000L : 0;
+  if (getenv("SCENE")) {
+    if (scene_clip_load(&sc, getenv("SCENE"), 64u << 20) < 0) { fprintf(stderr, "can't load scene\n"); return 1; }
+    if (scene_every <= 0) scene_every = 10000;
+    printf("scene: %d frames, keyframe %d bytes, switching every %ld s\n", sc.frames, sc.key_bytes, scene_every / 1000);
+  }
+  int in_scene = 0, want_key = 0, sidx = 0;
+  long scene_base = 0, scene_count = 0, scenes_shown = 0, scene_frames = 0, game_frames_skipped = 0;
+
   long t0 = mono_ms(), next_stat = 5000;
   long loop = 0;
   int vi = 0, ai = 0;
@@ -113,11 +128,45 @@ int main(int argc, char **argv) {
     long tv = vi < nv ? base + vr[vi].t : 1L << 60, ta = ai < na ? base + ar[ai].t : 1L << 60;
     if (vi >= nv && ai >= na) { loop++; vi = ai = 0; voff = aoff = 0; continue; }
     long next = tv < ta ? tv : ta;
+    long ts = in_scene ? scene_base + scene_count * 1001L / 60 : 1L << 60;
+    if (ts < next) next = ts;
     long wait = t0 + next - mono_ms();
     if (wait > 0) usleep((useconds_t)wait * 1000);
     long now = mono_ms() - t0;
-    if (tv <= ta) { av_mux_video(&m, now, v + voff, (size_t)vr[vi].size); voff += vr[vi].size; vi++; }
-    else { av_mux_audio(&m, now, a + aoff * 2, (int)ar[ai].size); aoff += ar[ai].size; ai++; }
+    if (sc.frames) { /* game <-> scene on the SCENE_EVERY grid */
+      int want_scene = (now / scene_every) % 2 == 1;
+      if (want_scene && !in_scene) {
+        in_scene = 1; sidx = 0; scene_count = 0; scene_base = now; scenes_shown++;
+        printf("[%ld ms] -> scene\n", now);
+      } else if (want_scene && want_key) {
+        want_key = 0; /* back to the scene before the game had a keyframe */
+      } else if (!want_scene && in_scene && !want_key) {
+        want_key = 1; /* the scene keeps playing until the game has a keyframe */
+        printf("[%ld ms] -> game (scene stays up until a keyframe)\n", now);
+      }
+    }
+    if (in_scene && next == ts) {
+      av_mux_video(&m, now, sc.data + sc.off[sidx], sc.off[sidx + 1] - sc.off[sidx]);
+      av_mux_audio_fill(&m, now);
+      sidx = (sidx + 1) % sc.frames;
+      scene_count++;
+      scene_frames++;
+    } else if (tv <= ta) {
+      const uint8_t *fr = v + voff;
+      size_t fl = (size_t)vr[vi].size;
+      if (want_key) { /* resume only on an IDR, as the daemon does */
+        for (size_t i = 0; i + 4 < fl && want_key; i++)
+          if (fr[i] == 0 && fr[i + 1] == 0 && fr[i + 2] == 1 && (fr[i + 3] & 0x1f) == 5) want_key = 0;
+        if (!want_key) { in_scene = 0; printf("[%ld ms] game resumed on a keyframe\n", now); }
+      }
+      if (!in_scene) av_mux_video(&m, now, fr, fl);
+      else game_frames_skipped++;
+      voff += vr[vi].size; vi++;
+    } else {
+      if (!in_scene) av_mux_audio(&m, now, a + aoff * 2, (int)ar[ai].size);
+      else av_mux_audio_fill(&m, now);
+      aoff += ar[ai].size; ai++;
+    }
     if (now >= next_stat) {
       for (int k = 0; k < g_n; k++) {
         stream_out_stats_t st;
@@ -134,6 +183,10 @@ int main(int argc, char **argv) {
   for (int k = 0; k < g_n; k++) stream_out_stop(g_so[k]);
   printf("done: video %ld frames, %ld re-syncs, audio %lld AUs, %ld silence\n", m.v_frames,
          m.v_rebases, (long long)m.aus_out, m.a_silence_chunks);
+  if (sc.frames)
+    printf("scenes: shown %ld times, %ld scene frames, %ld game frames skipped\n", scenes_shown, scene_frames,
+           game_frames_skipped);
+  scene_clip_free(&sc);
   av_mux_free(&m);
   return 0;
 }
