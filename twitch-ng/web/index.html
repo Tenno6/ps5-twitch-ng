@@ -89,6 +89,7 @@ a{color:#bf94ff}
       <button id="go" class="b pri big">Go live</button>
     </div>
     <button id="brb" class="b big" style="margin-bottom:8px">Be right back</button>
+    <button id="mute" class="b big" style="margin-bottom:8px;display:none">Mute mic</button>
     <div class="muted" id="streamline">Not streaming.</div>
   </div>
 <!--PV-->
@@ -186,6 +187,15 @@ a{color:#bf94ff}
     <div class="muted" id="keystate"></div>
     <div class="row" style="margin-top:6px"><input id="key" type="password" autocomplete="off" placeholder="Paste stream key" style="flex:1"><button id="savekey" class="b">Save</button></div>
     <div class="muted" style="margin-top:6px">From twitch.tv &rarr; Creator Dashboard &rarr; Settings &rarr; Stream. Stored encrypted on the PS5; never shown again.</div>
+  </div>
+  <div class="card">
+    <h2>Microphone</h2>
+    <div class="toggle"><span>Include my mic in the stream</span><input type="checkbox" id="micon"></div>
+    <ol class="muted">
+      <li>On the PS5, press the <b>Create</b> button, open the options (the sliders icon), and under <b>Video Clips</b> turn on <b>Include Your Mic's Audio</b>. The stream uses the same audio the PS5 records clips with.</li>
+      <li>The mic is whatever <b>Settings &rarr; Sound &rarr; Microphone &rarr; Input Device</b> uses: the controller, a headset plugged into it, or a USB headset or mic.</li>
+      <li>The Stream tab gets a <b>Mute mic</b> button; muting switches the stream to game audio only until you unmute.</li>
+    </ol>
   </div>
   <div class="card">
     <h2>YouTube</h2>
@@ -289,6 +299,7 @@ async function refresh(){
   const so=st.outputs||[],nm=o=>o.name=='youtube'?'YouTube':o.name=='twitch'?'Twitch':o.name;
   const conn=so.length>1?(so.filter(o=>o.connected).length?('Live on '+so.filter(o=>o.connected).map(nm).join(' + ')+(st.tls?' (encrypted)':'')+(so.some(o=>!o.connected)?'; '+so.filter(o=>!o.connected).map(nm).join(' + ')+' reconnecting…':'')):'Connecting / reconnecting…'):(st.connected?('Connected'+(st.tls?' (encrypted)':'')):'Connecting / reconnecting…');
   $('#streamline').textContent=st.running?(conn+(st.paused?(' — showing "Be right back"'+(st.brb_reason==1?' (button)':st.brb_reason==2?' (you left the game)':' (capture blocked)')):'')):(!dn.length?'Turn on Twitch or YouTube on the Setup tab.':missing.length?('Add your '+missing.join(' and ')+' stream key on the Setup tab first.'):(twTest?'Not streaming. Twitch is in test mode (not public).':'Not streaming.'));
+  if(st.running&&se.mic_on)$('#streamline').textContent+=st.mic_muted?' · mic muted':st.mic_unavailable?' · mic feed unavailable (game audio only)':st.mic_live?' · mic on':' · mic starting…';
   $('#s_up').textContent=st.running?fmt(st.uptime_s):'–';$('#s_fps').textContent=st.running?st.fps.toFixed(1):'–';
   $('#s_kbps').textContent=st.running?(st.kbps/1000).toFixed(1):'–';$('#s_rec').textContent=st.running?st.reconnects:'–';$('#s_drop').textContent=st.running?st.video_dropped:'–';
   const outs=st.running?(st.outputs||[]):[];
@@ -301,7 +312,8 @@ async function refresh(){
   $('#catstatus').textContent=S.game.category_status||'';
   $('#keystate').textContent=tw.key_set?'A stream key is saved.':'No stream key saved yet.';
   $('#ytkeystate').textContent=yt.key_set?'A YouTube stream key is saved.':'No YouTube stream key saved yet.';$('#rmytkey').style.display=yt.key_set?'inline-block':'none';
-  $('#twon').checked=se.twitch_on;$('#yton').checked=se.youtube_on;
+  $('#twon').checked=se.twitch_on;$('#yton').checked=se.youtube_on;$('#micon').checked=!!se.mic_on;
+  const mb=$('#mute');mb.style.display=se.mic_on?'block':'none';mb.textContent=st.mic_muted?'Unmute mic':'Mute mic';mb.className='b big'+(st.mic_muted?' red':'');
   $('#needlogin1').style.display=$('#needlogin2').style.display=tw.logged_in?'none':'block';
   $('#acct').innerHTML=tw.logged_in?('Logged in as <b>'+esc(tw.display_name||tw.login)+'</b>'):(tw.client_id_set?'Client ID saved. Log in below.':'Not connected.');
   $('#clientbox').style.display=tw.logged_in?'none':'block';$('#loginbox').style.display=(!tw.logged_in&&tw.client_id_set)?'block':'none';$('#logout').style.display=tw.logged_in?'inline-block':'none';
@@ -325,6 +337,8 @@ $('#bitrate').onchange=()=>saveSet({bitrate_kbps:+$('#bitrate').value},'Bitrate 
 $('#ingest').onchange=()=>saveSet({ingest:$('#ingest').value},'Server saved (next stream)');
 $('#ytingest').onchange=()=>saveSet({yt_ingest:$('#ytingest').value},'YouTube server saved (next stream)');
 $('#twon').onchange=()=>saveSet({twitch_on:$('#twon').checked},$('#twon').checked?'Twitch on (next stream)':'Twitch off (next stream)');
+$('#micon').onchange=()=>saveSet({mic_on:$('#micon').checked},$('#micon').checked?'Mic included (switches live)':'Mic off: game audio only');
+$('#mute').onclick=async()=>{await act('/api/mic/mute',{mute:!(S&&S.stream.mic_muted)});refresh()};
 $('#yton').onchange=()=>saveSet({youtube_on:$('#yton').checked},$('#yton').checked?'YouTube on (next stream)':'YouTube off (next stream)');
 $('#saveytkey').onclick=async()=>{const k=$('#ytkey').value.trim();if(!k)return;if(await act('/api/youtube/streamkey',{key:k}))$('#ytkey').value='';refresh()};
 $('#savesdns').onclick=()=>saveSet({stream_dns:$('#sdns').value.trim()},$('#sdns').value.trim()?'Streaming DNS saved':'Streaming DNS off');

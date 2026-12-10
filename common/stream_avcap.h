@@ -42,6 +42,12 @@ int stream_avcap_ensure_audio(stream_avcap_t *cap);
 int stream_avcap_read_audio_pcm(stream_avcap_t *cap, float *out, size_t max_frames,
                                 uint8_t *info16);
 
+/* twitch: audio feed for the next open: 5 game audio only (default), 0 the
+ * PS5's clip mix (includes the mic when the PS5's clip mic setting is on).
+ * stream_avcap_audio_profile() says which feed the open handle uses (-1 none). */
+void stream_avcap_set_audio_profile(uint32_t profile);
+int stream_avcap_audio_profile(stream_avcap_t *cap);
+
 /* twitch: close audio capture so stream_avcap_ensure_audio() reopens it. */
 void stream_avcap_reset_audio(stream_avcap_t *cap);
 

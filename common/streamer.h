@@ -31,6 +31,7 @@ typedef struct {
   int running, connected, tls, paused;
   int brb_manual;   /* button is on */
   int brb_reason;   /* while paused: 1 button, 2 game not in front, 0 capture blocked */
+  int mic_live;     /* audio comes from the PS5's mic mix right now */
   long uptime_s, frames, reconnects, video_dropped, queue_ms, silence_chunks, audio_errors, pauses;
   double fps, kbps, audio_s;
   char last_error[160];
@@ -49,5 +50,13 @@ void streamer_status(streamer_status_t *s);
  * (default on). Both may be set before or during a stream. */
 void streamer_set_brb(int on);
 void streamer_set_auto_brb(int on);
+
+/* Mic: include the PS5's mic mix (its clip audio, profile 0, needs the PS5's
+ * "Include Your Mic's Audio" setting) instead of game audio only (profile 5).
+ * Mute switches back to game audio until unmuted. Both work live. */
+void streamer_set_mic(int on);
+void streamer_set_mic_mute(int mute);
+int streamer_mic_muted(void);
+int streamer_mic_unavailable(void); /* profile 0 wouldn't open; retrying */
 
 #endif

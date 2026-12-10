@@ -62,6 +62,7 @@ struct stream_avcap {
     uint64_t ah;
     int v_started;
     int a_started;
+    int a_profile;   /* twitch: audio profile the open handle uses */
     int av_inited;
     int ra_started;
     int have_enc_mem;
@@ -315,14 +316,23 @@ fail:
     return NULL;
 }
 
-/* OpenAudio: profile 5 (share ring), format 0 (48kHz stereo float32 PCM).
- * On the Home screen OpenAudio returns 0x81950008 (busy) until a game runs. */
+/* twitch: which audio feed to open. 5 = screen share (game audio only),
+ * 0 = the feed the PS5's own video clips use, which includes the mic when
+ * "Include Your Mic's Audio" is on (found 2026-12-10 with tools/avaudio-probe:
+ * profiles 0-7 open from a payload, 8+ give 0x81950001). */
+static volatile uint32_t g_audio_profile = 5;
+void stream_avcap_set_audio_profile(uint32_t profile) { g_audio_profile = profile; }
+int stream_avcap_audio_profile(stream_avcap_t *c) { return c && c->a_started ? c->a_profile : -1; }
+
+/* OpenAudio: profile 5 (share ring) or as set above, format 0 (48kHz stereo
+ * float32 PCM). On the Home screen OpenAudio returns 0x81950008 (busy) until a game runs. */
 static int open_audio(stream_avcap_t *c) {
+    uint32_t profile = g_audio_profile;
     uint8_t ap[0x38] = {0};
     put64(ap + 0x00, 0x38);
     put64(ap + 0x08, 0x18);
     put32(ap + 0x10, 0);
-    put32(ap + 0x14, 5);
+    put32(ap + 0x14, profile);
     put32(ap + 0x18, 0);
     uint64_t ah = 0;
     int rc = g_av.OpenAudio(&ah, ap, 0);
@@ -334,6 +344,7 @@ static int open_audio(stream_avcap_t *c) {
     }
     c->ah = ah;
     c->a_started = 1;
+    c->a_profile = (int)profile;
     return 0;
 }
 

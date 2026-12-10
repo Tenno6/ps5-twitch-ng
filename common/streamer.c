@@ -49,6 +49,19 @@ static volatile int g_brb_manual;     /* "Be right back" button */
 static volatile int g_brb_auto = 1;   /* BRB whenever the game isn't in front */
 static volatile int g_brb_reason;     /* 0 none, 1 manual, 2 not in game */
 
+/* Mic: the PS5 mixes the mic into its clip feed (audio profile 0) when its
+ * "Include Your Mic's Audio" setting is on; profile 5 is game audio only. */
+static volatile int g_mic_on;          /* setting: include the mic */
+static volatile int g_mic_muted;       /* mute button (this stream only) */
+static volatile int g_mic_unavailable; /* profile 0 wouldn't open: game audio only for now */
+static volatile int g_audio_live_profile = -1;
+
+static int want_profile(long t, long retry_at) {
+  if (!g_mic_on || g_mic_muted) return 5;
+  if (g_mic_unavailable && t < retry_at) return 5;
+  return 0;
+}
+
 /* placeholder pacing (video thread only) */
 static long g_ph_base, g_ph_count;
 static int g_ph_idx;
@@ -248,8 +261,8 @@ static void *video_thread(void *arg) {
 static void *audio_thread(void *arg) {
   (void)arg;
   static float pcm[4096 * 2];
-  long next_open = 0;
-  int on = 0, consecutive = 0;
+  long next_open = 0, mic_retry_at = 0;
+  int on = 0, consecutive = 0, mic_fails = 0;
   stream_avcap_t *seen = NULL;
 
   while (!g_stop) {
@@ -266,15 +279,40 @@ static void *audio_thread(void *arg) {
       usleep(50 * 1000);
       continue;
     }
+    int want = want_profile(t, mic_retry_at);
+    if (on && stream_avcap_audio_profile(c) != want) { /* mic switched on/off or muted */
+      stream_avcap_reset_audio(c);
+      on = 0;
+      next_open = 0;
+      g_audio_live_profile = -1;
+      pthread_mutex_unlock(&g_cap_mtx);
+      slog("[audio] switching to %s at %ld s\n", want == 0 ? "game + mic" : "game only", t / 1000);
+      av_mux_audio_gap(&g_mux); /* known gap: fill with silence right away */
+      continue;
+    }
     if (!on) {
+      stream_avcap_set_audio_profile((uint32_t)want);
       if (t < next_open || !stream_avcap_ensure_audio(c)) {
-        if (t >= next_open) next_open = t + 2000;
+        if (t >= next_open) {
+          next_open = t + 2000;
+          if (want == 0 && ++mic_fails >= 3) { /* don't stay silent: fall back to game audio */
+            g_mic_unavailable = 1;
+            mic_retry_at = t + 30000;
+            mic_fails = 0;
+            slog("[audio] mic feed won't open; game audio only, retrying in 30 s\n");
+          }
+        }
         pthread_mutex_unlock(&g_cap_mtx);
         usleep(50 * 1000);
         continue;
       }
+      if (want == 0) {
+        mic_fails = 0;
+        g_mic_unavailable = 0;
+      }
       on = 1;
-      slog("[audio] capture on at %ld s\n", t / 1000);
+      g_audio_live_profile = want;
+      slog("[audio] capture on at %ld s (%s)\n", t / 1000, want == 0 ? "game + mic" : "game only");
     }
     int n = stream_avcap_read_audio_pcm(c, pcm, 4096, NULL);
     if (n < 0 && ++consecutive >= 3) {
@@ -330,6 +368,8 @@ static void reset_counters(void) {
   g_blocked_reads = g_audio_errors = g_audio_reopens = g_pauses = g_cap_reopens = 0;
   g_placeholder_frames = 0;
   g_paused = 0;
+  g_mic_unavailable = 0;
+  g_audio_live_profile = -1;
 }
 
 static void *controller(void *arg) {
@@ -491,8 +531,13 @@ void streamer_status(streamer_status_t *s) {
   s->audio_errors = g_audio_errors;
   s->pauses = g_pauses;
   s->brb_manual = g_brb_manual;
+  s->mic_live = g_audio_live_profile == 0;
   s->brb_reason = g_paused ? g_brb_reason : 0;
 }
 
 void streamer_set_brb(int on) { g_brb_manual = on ? 1 : 0; }
+void streamer_set_mic(int on) { g_mic_on = on ? 1 : 0; }
+void streamer_set_mic_mute(int mute) { g_mic_muted = mute ? 1 : 0; }
+int streamer_mic_muted(void) { return g_mic_muted; }
+int streamer_mic_unavailable(void) { return g_mic_unavailable; }
 void streamer_set_auto_brb(int on) { g_brb_auto = on ? 1 : 0; }

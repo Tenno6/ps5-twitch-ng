@@ -39,9 +39,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "6.2-faac-nopreview"
+#define VERSION "6.3-faac-nopreview"
 #else
-#define VERSION "6.2-faac"
+#define VERSION "6.3-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -57,7 +57,8 @@ static struct {
   int youtube_on;
   char yt_ingest[256];
   char stream_dns[16]; /* optional DNS server for the stream servers (YouTube is blocked in DNS on Y2JB setups) */
-} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, ""};
+  int mic_on;          /* include the PS5's mic mix (needs its "Include Your Mic's Audio" clip setting) */
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, "", 0};
 
 static volatile int g_yt_key_set; /* youtube.bin holds a key */
 
@@ -72,6 +73,7 @@ static void settings_save_locked(void) {
   cJSON_AddBoolToObject(j, "youtube_on", g_set.youtube_on);
   cJSON_AddStringToObject(j, "yt_ingest", g_set.yt_ingest);
   cJSON_AddStringToObject(j, "stream_dns", g_set.stream_dns);
+  cJSON_AddBoolToObject(j, "mic_on", g_set.mic_on);
   char *s = cJSON_Print(j);
   FILE *f = fopen(SETTINGS ".tmp", "w");
   if (f && s) {
@@ -105,6 +107,7 @@ static void settings_load(void) {
   if (cJSON_IsString(x = cJSON_GetObjectItem(j, "yt_ingest"))) snprintf(g_set.yt_ingest, sizeof g_set.yt_ingest, "%s", x->valuestring);
   if (cJSON_IsString(x = cJSON_GetObjectItem(j, "stream_dns")) && net_set_dns_fallback(x->valuestring) == 0)
     snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
+  if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "mic_on"))) g_set.mic_on = cJSON_IsTrue(x);
   cJSON_Delete(j);
 }
 
@@ -259,6 +262,9 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(st, "tls", s.tls);
   cJSON_AddBoolToObject(st, "paused", s.paused);
   cJSON_AddBoolToObject(st, "brb_manual", s.brb_manual);
+  cJSON_AddBoolToObject(st, "mic_live", s.mic_live);
+  cJSON_AddBoolToObject(st, "mic_muted", streamer_mic_muted());
+  cJSON_AddBoolToObject(st, "mic_unavailable", streamer_mic_unavailable());
   cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
   cJSON_AddNumberToObject(st, "uptime_s", (double)s.uptime_s);
   cJSON_AddNumberToObject(st, "fps", s.fps);
@@ -313,6 +319,7 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(se, "youtube_on", g_set.youtube_on);
   cJSON_AddStringToObject(se, "yt_ingest", g_set.yt_ingest);
   cJSON_AddStringToObject(se, "stream_dns", g_set.stream_dns);
+  cJSON_AddBoolToObject(se, "mic_on", g_set.mic_on);
   pthread_mutex_unlock(&g_smtx);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
@@ -456,6 +463,11 @@ static void handle(const http_req_t *q, http_resp_t *r) {
     slog("[http] quit requested from %s\n", q->remote);
     pthread_t t;
     pthread_create(&t, NULL, quit_later, NULL);
+  } else if (post && !strcmp(q->path, "/api/mic/mute")) {
+    cJSON *m = body ? cJSON_GetObjectItem(body, "mute") : NULL;
+    int v = cJSON_IsTrue(m);
+    streamer_set_mic_mute(v);
+    http_reply_json(r, 200, msg_json(1, v ? "Mic muted" : "Mic on"));
   } else if (post && !strcmp(q->path, "/api/brb")) {
     cJSON *on = body ? cJSON_GetObjectItem(body, "on") : NULL;
     int v = cJSON_IsTrue(on);
@@ -486,7 +498,9 @@ static void handle(const http_req_t *q, http_resp_t *r) {
       }
       snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
     }
+    if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "mic_on"))) g_set.mic_on = cJSON_IsTrue(x);
     streamer_set_auto_brb(g_set.auto_brb);
+    streamer_set_mic(g_set.mic_on);
     settings_save_locked();
     pthread_mutex_unlock(&g_smtx);
     http_reply_json(r, 200, msg_json(1, "saved (quality changes apply to the next stream)"));
@@ -672,6 +686,7 @@ int main(void) {
   boot_mark("3 secrets loaded");
   settings_load();
   streamer_set_auto_brb(g_set.auto_brb);
+  streamer_set_mic(g_set.mic_on);
   import_old_key();
   slog("[boot] settings loaded\n");
   log_sync();

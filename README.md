@@ -19,6 +19,9 @@ encrypted connection. You control it from your phone's browser.
   on its own, so a problem on one never interrupts the other.
 - **Control page on your phone**: Go live, stop, and watch health stats
   (fps, bitrate, dropped frames, viewers).
+- **Mic commentary**: include your mic (a headset on the controller, the
+  controller's own mic, or a USB headset or mic) using the PS5's own mic mix,
+  with a mute button on the control page.
 - **"Be right back" screen**: shows automatically when you leave the game
   (Home screen, other apps) or when a game blocks capture, so viewers never see
   your menus. There's also a manual button.
@@ -110,6 +113,21 @@ Twitch then treats the stream as a bandwidth test that viewers can't see.
 To test without going public, set the stream to **Private** or **Unlisted** in
 YouTube Studio first.
 
+### Microphone
+
+1. On the PS5, press the **Create** button, open the options (the sliders
+   icon), and under **Video Clips** turn on **Include Your Mic's Audio**.
+   The stream uses the same audio feed the PS5 records its clips with, so
+   this setting is what puts your mic into it.
+2. Pick the mic in **Settings → Sound → Microphone → Input Device**.
+3. On the control page's Setup tab, turn on **Include my mic in the stream**.
+   It switches live, even mid-stream. The Stream tab then has a **Mute mic**
+   button, which switches the stream to game audio only until you unmute.
+
+A payload can't open the mic directly (the PS5 only allows that for apps),
+which is why this uses the PS5's own mix. Your voice is mixed in at the
+level the PS5 uses for clips; the game isn't turned down while you talk.
+
 ### Streaming to both
 
 Turn on both under **Where to stream**, and **Go live** sends to each. The
@@ -124,11 +142,11 @@ panels promoting it.
 
 | Tab | What you can do |
 |---|---|
-| **Stream** | Go live and stop; "Be right back" on/off; health stats; what's playing |
+| **Stream** | Go live and stop; "Be right back" on/off; mic mute; health stats; what's playing |
 | **Channel** | Stream title, category search, auto-category on/off, stream markers |
 | **Chat** | Live chat with badges. Tap a message to delete it, time the user out, or ban them |
 | **Mod** | Chat modes (slow, followers-only, subscribers-only, emote-only, unique messages), clear chat, raids, shoutouts, unban, who's in chat |
-| **Setup** | Where to stream (Twitch, YouTube or both), stream keys, Twitch login, video bitrate, servers, test mode, automatic "Be right back" |
+| **Setup** | Where to stream (Twitch, YouTube or both), stream keys, Twitch login, mic, video bitrate, servers, test mode, automatic "Be right back" |
 
 Settings save as soon as you change them and are kept across restarts.
 
