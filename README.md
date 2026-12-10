@@ -19,9 +19,10 @@ encrypted connection. You control it from your phone's browser.
   on its own, so a problem on one never interrupts the other.
 - **Control page on your phone**: Go live, stop, and watch health stats
   (fps, bitrate, dropped frames, viewers).
-- **Mic commentary**: include your mic (a headset on the controller, the
-  controller's own mic, or a USB headset or mic) using the PS5's own mic mix,
-  with a mute button on the control page.
+- **Mic commentary with game ducking**: include your mic (a headset on the
+  controller, the controller's own mic, or a USB headset or mic). The game
+  plays at full volume and dips only while you talk; mic volume, how far the
+  game dips, and a mute button are on the control page.
 - **"Be right back" screen**: shows automatically when you leave the game
   (Home screen, other apps) or when a game blocks capture, so viewers never see
   your menus. There's also a manual button.
@@ -122,11 +123,17 @@ YouTube Studio first.
 2. Pick the mic in **Settings → Sound → Microphone → Input Device**.
 3. On the control page's Setup tab, turn on **Include my mic in the stream**.
    It switches live, even mid-stream. The Stream tab then has a **Mute mic**
-   button, which switches the stream to game audio only until you unmute.
+   button and a level meter that lights up while you talk.
+4. Set **Lower the game while I talk** (default -12 dB, or off) and **Mic
+   volume** (default +8 dB) on the Setup tab.
 
-A payload can't open the mic directly (the PS5 only allows that for apps),
-which is why this uses the PS5's own mix. Your voice is mixed in at the
-level the PS5 uses for clips; the game isn't turned down while you talk.
+How it works: a payload can't open the mic directly (the PS5 only allows that
+for apps), so this reads two of the PS5's capture feeds at once: the clip mix
+(game plus mic) and the game alone. Lined up to the sample, subtracting one
+from the other leaves just your voice, so the stream gets the game at full
+volume, ducked while you talk, plus your voice at the level you set. If the
+feeds ever stop lining up, it falls back to the PS5's own mix (game a bit
+quieter, no ducking) rather than letting the game play twice.
 
 ### Streaming to both
 

@@ -63,6 +63,9 @@ struct stream_avcap {
     int v_started;
     int a_started;
     int a_profile;   /* twitch: audio profile the open handle uses */
+    uint64_t ah2;    /* twitch: second audio handle (game feed beside the mic mix) */
+    int a2_started;
+    uint8_t *abuf2;
     int av_inited;
     int ra_started;
     int have_enc_mem;
@@ -326,8 +329,21 @@ int stream_avcap_audio_profile(stream_avcap_t *c) { return c && c->a_started ? c
 
 /* OpenAudio: profile 5 (share ring) or as set above, format 0 (48kHz stereo
  * float32 PCM). On the Home screen OpenAudio returns 0x81950008 (busy) until a game runs. */
+static int open_audio_handle(uint32_t profile, uint64_t *out);
+
 static int open_audio(stream_avcap_t *c) {
     uint32_t profile = g_audio_profile;
+    uint64_t ah = 0;
+    int rc = open_audio_handle(profile, &ah);
+    if (rc < 0) return rc;
+    c->ah = ah;
+    c->a_started = 1;
+    c->a_profile = (int)profile;
+    return 0;
+}
+
+/* OpenAudio + Start for one profile (format 0: 48 kHz stereo float32). */
+static int open_audio_handle(uint32_t profile, uint64_t *out) {
     uint8_t ap[0x38] = {0};
     put64(ap + 0x00, 0x38);
     put64(ap + 0x08, 0x18);
@@ -342,10 +358,42 @@ static int open_audio(stream_avcap_t *c) {
         g_av.Close(ah);
         return rc;
     }
-    c->ah = ah;
-    c->a_started = 1;
-    c->a_profile = (int)profile;
+    *out = ah;
     return 0;
+}
+
+/* twitch: second audio handle, read from the same thread as the first (both
+ * deliver 1024 frames every 21.3 ms; checked 2026-12-10 with tools/duck-probe). */
+int stream_avcap_ensure_audio2(stream_avcap_t *c, uint32_t profile) {
+    if (!c) return 0;
+    if (c->a2_started) return 1;
+    if (!c->abuf2) c->abuf2 = aligned_alloc(64, 0x2000);
+    if (!c->abuf2) return 0;
+    uint64_t ah = 0;
+    if (open_audio_handle(profile, &ah) < 0) return 0;
+    c->ah2 = ah;
+    c->a2_started = 1;
+    return 1;
+}
+
+int stream_avcap_read_audio2_pcm(stream_avcap_t *c, float *out, size_t max_frames, uint8_t *info16) {
+    if (!c || !c->a2_started) return -1;
+    uint8_t ainfo[0x10] = {0};
+    int n = g_av.ReadAudio(c->ah2, c->abuf2, 0x2000, ainfo, 0 /* blocking */);
+    if (n < 0) return n;
+    size_t frames = (size_t)n / (2 * sizeof(float));
+    if (frames > max_frames) frames = max_frames;
+    memcpy(out, c->abuf2, frames * 2 * sizeof(float));
+    if (info16) memcpy(info16, ainfo, sizeof ainfo);
+    return (int)frames;
+}
+
+void stream_avcap_reset_audio2(stream_avcap_t *c) {
+    if (!c || !c->ah2) return;
+    if (c->a2_started) g_av.Stop(c->ah2);
+    g_av.Close(c->ah2);
+    c->ah2 = 0;
+    c->a2_started = 0;
 }
 
 int stream_avcap_ensure_audio(stream_avcap_t *c) {
@@ -372,6 +420,8 @@ void stream_avcap_close(stream_avcap_t *c) {
     if (c->vh) g_av.Close(c->vh);
     if (c->a_started && c->ah) g_av.Stop(c->ah);
     if (c->ah) g_av.Close(c->ah);
+    if (c->a2_started && c->ah2) g_av.Stop(c->ah2);
+    if (c->ah2) g_av.Close(c->ah2);
     if (c->have_enc_mem) g_av.FreeEncoderVideoMemory(c->enc_mem + 0x10, c->enc_mem + 0x30);
     if (c->av_inited) g_av.Terminate();
     if (c->ra_started && g_av.ra_change_state) {
@@ -379,6 +429,7 @@ void stream_avcap_close(stream_avcap_t *c) {
     }
     free(c->vbuf);
     free(c->abuf);
+    free(c->abuf2);
     free(c);
 }
 

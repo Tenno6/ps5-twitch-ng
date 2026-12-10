@@ -39,9 +39,9 @@
 #define YT_INGEST_RTMPS "rtmps://a.rtmps.youtube.com:443/live2"
 #define PORT 8098
 #ifdef NO_PREVIEW
-#define VERSION "6.3-faac-nopreview"
+#define VERSION "6.4-faac-nopreview"
 #else
-#define VERSION "6.3-faac"
+#define VERSION "6.4-faac"
 #endif
 
 /* ---------------- settings ---------------- */
@@ -58,7 +58,9 @@ static struct {
   char yt_ingest[256];
   char stream_dns[16]; /* optional DNS server for the stream servers (YouTube is blocked in DNS on Y2JB setups) */
   int mic_on;          /* include the PS5's mic mix (needs its "Include Your Mic's Audio" clip setting) */
-} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, "", 0};
+  double duck_db;      /* game gain while talking, dB (0 = no ducking) */
+  double mic_gain_db;  /* mic level, dB */
+} g_set = {"rtmps://ingest.global-contribute.live-video.net/app", 6000, 1, 0, 1, 1, 0, YT_INGEST_RTMPS, "", 0, -12, 8};
 
 static volatile int g_yt_key_set; /* youtube.bin holds a key */
 
@@ -74,6 +76,8 @@ static void settings_save_locked(void) {
   cJSON_AddStringToObject(j, "yt_ingest", g_set.yt_ingest);
   cJSON_AddStringToObject(j, "stream_dns", g_set.stream_dns);
   cJSON_AddBoolToObject(j, "mic_on", g_set.mic_on);
+  cJSON_AddNumberToObject(j, "duck_db", g_set.duck_db);
+  cJSON_AddNumberToObject(j, "mic_gain_db", g_set.mic_gain_db);
   char *s = cJSON_Print(j);
   FILE *f = fopen(SETTINGS ".tmp", "w");
   if (f && s) {
@@ -108,6 +112,10 @@ static void settings_load(void) {
   if (cJSON_IsString(x = cJSON_GetObjectItem(j, "stream_dns")) && net_set_dns_fallback(x->valuestring) == 0)
     snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
   if (cJSON_IsBool(x = cJSON_GetObjectItem(j, "mic_on"))) g_set.mic_on = cJSON_IsTrue(x);
+  if (cJSON_IsNumber(x = cJSON_GetObjectItem(j, "duck_db")) && x->valuedouble <= 0 && x->valuedouble >= -30)
+    g_set.duck_db = x->valuedouble;
+  if (cJSON_IsNumber(x = cJSON_GetObjectItem(j, "mic_gain_db")) && x->valuedouble >= -10 && x->valuedouble <= 20)
+    g_set.mic_gain_db = x->valuedouble;
   cJSON_Delete(j);
 }
 
@@ -265,6 +273,13 @@ static char *json_status(void) {
   cJSON_AddBoolToObject(st, "mic_live", s.mic_live);
   cJSON_AddBoolToObject(st, "mic_muted", streamer_mic_muted());
   cJSON_AddBoolToObject(st, "mic_unavailable", streamer_mic_unavailable());
+  cJSON_AddBoolToObject(st, "mic_ducking", s.mic_ducking);
+  cJSON_AddBoolToObject(st, "voice", s.voice);
+  cJSON_AddNumberToObject(st, "mic_db", s.mic_db);
+  cJSON_AddNumberToObject(st, "duck_now_db", s.duck_now_db);
+  cJSON_AddBoolToObject(st, "mix_fallback", s.mix_fallback);
+  cJSON_AddNumberToObject(st, "mix_cancel_db", s.mix_cancel_db);
+  cJSON_AddNumberToObject(st, "mix_offset", s.mix_offset);
   cJSON_AddNumberToObject(st, "brb_reason", s.brb_reason);
   cJSON_AddNumberToObject(st, "uptime_s", (double)s.uptime_s);
   cJSON_AddNumberToObject(st, "fps", s.fps);
@@ -320,6 +335,8 @@ static char *json_status(void) {
   cJSON_AddStringToObject(se, "yt_ingest", g_set.yt_ingest);
   cJSON_AddStringToObject(se, "stream_dns", g_set.stream_dns);
   cJSON_AddBoolToObject(se, "mic_on", g_set.mic_on);
+  cJSON_AddNumberToObject(se, "duck_db", g_set.duck_db);
+  cJSON_AddNumberToObject(se, "mic_gain_db", g_set.mic_gain_db);
   pthread_mutex_unlock(&g_smtx);
   cJSON_AddStringToObject(j, "version", VERSION);
   char *out = cJSON_PrintUnformatted(j);
@@ -499,8 +516,13 @@ static void handle(const http_req_t *q, http_resp_t *r) {
       snprintf(g_set.stream_dns, sizeof g_set.stream_dns, "%s", x->valuestring);
     }
     if (cJSON_IsBool(x = cJSON_GetObjectItem(body, "mic_on"))) g_set.mic_on = cJSON_IsTrue(x);
+    if (cJSON_IsNumber(x = cJSON_GetObjectItem(body, "duck_db")) && x->valuedouble <= 0 && x->valuedouble >= -30)
+      g_set.duck_db = x->valuedouble;
+    if (cJSON_IsNumber(x = cJSON_GetObjectItem(body, "mic_gain_db")) && x->valuedouble >= -10 && x->valuedouble <= 20)
+      g_set.mic_gain_db = x->valuedouble;
     streamer_set_auto_brb(g_set.auto_brb);
     streamer_set_mic(g_set.mic_on);
+    streamer_set_mic_levels((float)g_set.duck_db, (float)g_set.mic_gain_db);
     settings_save_locked();
     pthread_mutex_unlock(&g_smtx);
     http_reply_json(r, 200, msg_json(1, "saved (quality changes apply to the next stream)"));
@@ -687,6 +709,7 @@ int main(void) {
   settings_load();
   streamer_set_auto_brb(g_set.auto_brb);
   streamer_set_mic(g_set.mic_on);
+  streamer_set_mic_levels((float)g_set.duck_db, (float)g_set.mic_gain_db);
   import_old_key();
   slog("[boot] settings loaded\n");
   log_sync();

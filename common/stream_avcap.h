@@ -48,6 +48,12 @@ int stream_avcap_read_audio_pcm(stream_avcap_t *cap, float *out, size_t max_fram
 void stream_avcap_set_audio_profile(uint32_t profile);
 int stream_avcap_audio_profile(stream_avcap_t *cap);
 
+/* twitch: a second audio handle on another profile (the game feed beside the
+ * mic mix, for ducking). Read it from the same thread as the first. */
+int stream_avcap_ensure_audio2(stream_avcap_t *cap, uint32_t profile);
+int stream_avcap_read_audio2_pcm(stream_avcap_t *cap, float *out, size_t max_frames, uint8_t *info16);
+void stream_avcap_reset_audio2(stream_avcap_t *cap);
+
 /* twitch: close audio capture so stream_avcap_ensure_audio() reopens it. */
 void stream_avcap_reset_audio(stream_avcap_t *cap);
 

@@ -32,6 +32,13 @@ typedef struct {
   int brb_manual;   /* button is on */
   int brb_reason;   /* while paused: 1 button, 2 game not in front, 0 capture blocked */
   int mic_live;     /* audio comes from the PS5's mic mix right now */
+  int mic_ducking;  /* the mic is separated: game at full level, ducked while talking */
+  int voice;        /* (ducking) talking right now */
+  float mic_db;     /* (ducking) recent mic level, dBFS */
+  float duck_now_db;/* (ducking) current game gain, dB */
+  int mix_fallback; /* (ducking) feeds not lining up: sending the plain PS5 mix */
+  float mix_cancel_db;
+  int mix_offset;
   long uptime_s, frames, reconnects, video_dropped, queue_ms, silence_chunks, audio_errors, pauses;
   double fps, kbps, audio_s;
   char last_error[160];
@@ -58,5 +65,7 @@ void streamer_set_mic(int on);
 void streamer_set_mic_mute(int mute);
 int streamer_mic_muted(void);
 int streamer_mic_unavailable(void); /* profile 0 wouldn't open; retrying */
+/* Ducking: game gain while you talk (dB, <= 0; 0 = off) and mic gain (dB). */
+void streamer_set_mic_levels(float duck_db, float mic_gain_db);
 
 #endif

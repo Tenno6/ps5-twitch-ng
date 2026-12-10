@@ -5,6 +5,7 @@
 
 #include "streamer.h"
 #include "focus.h"
+#include "mic_mix.h"
 
 #include "av_mux.h"
 #include "placeholder.h"
@@ -55,6 +56,17 @@ static volatile int g_mic_on;          /* setting: include the mic */
 static volatile int g_mic_muted;       /* mute button (this stream only) */
 static volatile int g_mic_unavailable; /* profile 0 wouldn't open: game audio only for now */
 static volatile int g_audio_live_profile = -1;
+static volatile int g_mic_dual;        /* game ducking on: mix and game feeds both open */
+static volatile int g_dual_unavailable;/* game feed wouldn't open beside the mix: plain PS5 mix */
+static volatile float g_duck_db = -12.0f, g_mic_gain_db = 8.0f;
+static mic_mix_t *g_mx;                /* owned by the audio thread; stats read under g_mx_mtx */
+static pthread_mutex_t g_mx_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t info_counter(const uint8_t info[16]) {
+  uint64_t v = 0;
+  for (int i = 15; i >= 8; i--) v = (v << 8) | info[i];
+  return v;
+}
 
 static int want_profile(long t, long retry_at) {
   if (!g_mic_on || g_mic_muted) return 5;
@@ -260,10 +272,14 @@ static void *video_thread(void *arg) {
 
 static void *audio_thread(void *arg) {
   (void)arg;
-  static float pcm[4096 * 2];
-  long next_open = 0, mic_retry_at = 0;
-  int on = 0, consecutive = 0, mic_fails = 0;
+  static float pcm[4096 * 2], pcm2[4096 * 2], mixed[4096 * 2];
+  long next_open = 0, next_open2 = 0, mic_retry_at = 0, dual_retry_at = 0;
+  int on = 0, dual = 0, consecutive = 0, consecutive2 = 0, mic_fails = 0, dual_fails = 0;
   stream_avcap_t *seen = NULL;
+  mic_mix_t *mx = mic_mix_new(); /* NULL: no ducking, plain PS5 mix */
+  pthread_mutex_lock(&g_mx_mtx);
+  g_mx = mx;
+  pthread_mutex_unlock(&g_mx_mtx);
 
   while (!g_stop) {
     long t = now_ms() - g_t0;
@@ -271,24 +287,39 @@ static void *audio_thread(void *arg) {
     stream_avcap_t *c = g_cap;
     if (c != seen) { /* capture was reopened: audio must reopen too */
       seen = c;
-      on = 0;
-      next_open = 0;
+      on = dual = 0;
+      next_open = next_open2 = 0;
+      if (mx) mic_mix_reset(mx);
     }
     if (!c) {
       pthread_mutex_unlock(&g_cap_mtx);
       usleep(50 * 1000);
       continue;
     }
-    int want = want_profile(t, mic_retry_at);
-    if (on && stream_avcap_audio_profile(c) != want) { /* mic switched on/off or muted */
+    /* What to open: mic off -> game feed (5). Mic on -> the PS5's mic mix (0),
+     * plus the game feed beside it for ducking; if that second feed won't
+     * open, the plain mix, and mute then switches back to the game feed. */
+    int mic = g_mic_on && !(g_mic_unavailable && t < mic_retry_at);
+    int want_dual = mic && mx && !(g_dual_unavailable && t < dual_retry_at);
+    int want = !mic ? 5 : (want_dual || !g_mic_muted) ? 0 : 5;
+    if (on && stream_avcap_audio_profile(c) != want) { /* mic switched on/off, or muted without ducking */
       stream_avcap_reset_audio(c);
-      on = 0;
+      if (dual) stream_avcap_reset_audio2(c);
+      on = dual = 0;
       next_open = 0;
       g_audio_live_profile = -1;
+      g_mic_dual = 0;
       pthread_mutex_unlock(&g_cap_mtx);
+      if (mx) mic_mix_reset(mx);
       slog("[audio] switching to %s at %ld s\n", want == 0 ? "game + mic" : "game only", t / 1000);
       av_mux_audio_gap(&g_mux); /* known gap: fill with silence right away */
       continue;
+    }
+    if (dual && !want_dual) {
+      stream_avcap_reset_audio2(c);
+      dual = 0;
+      g_mic_dual = 0;
+      if (mx) mic_mix_reset(mx);
     }
     if (!on) {
       stream_avcap_set_audio_profile((uint32_t)want);
@@ -311,16 +342,50 @@ static void *audio_thread(void *arg) {
         g_mic_unavailable = 0;
       }
       on = 1;
-      g_audio_live_profile = want;
-      slog("[audio] capture on at %ld s (%s)\n", t / 1000, want == 0 ? "game + mic" : "game only");
+      g_audio_live_profile = stream_avcap_audio_profile(c);
+      slog("[audio] capture on at %ld s (%s)\n", t / 1000, g_audio_live_profile == 0 ? "game + mic" : "game only");
     }
-    int n = stream_avcap_read_audio_pcm(c, pcm, 4096, NULL);
+    if (want_dual && !dual && t >= next_open2) {
+      if (stream_avcap_ensure_audio2(c, 5)) {
+        dual = 1;
+        dual_fails = 0;
+        g_dual_unavailable = 0;
+        g_mic_dual = 1;
+        if (mx) mic_mix_reset(mx);
+        av_mux_audio_gap(&g_mux); /* the mixer needs a few blocks to line up */
+        slog("[audio] game ducking on (game feed open beside the mic mix) at %ld s\n", t / 1000);
+      } else {
+        next_open2 = t + 2000;
+        if (++dual_fails >= 3) {
+          g_dual_unavailable = 1;
+          dual_retry_at = t + 30000;
+          dual_fails = 0;
+          slog("[audio] game feed won't open beside the mic mix; plain PS5 mix, retrying in 30 s\n");
+        }
+      }
+    }
+    uint8_t info[16], info2[16];
+    int n = stream_avcap_read_audio_pcm(c, pcm, 4096, info);
+    int n2 = 0;
+    if (dual && n >= 0) n2 = stream_avcap_read_audio2_pcm(c, pcm2, 4096, info2);
     if (n < 0 && ++consecutive >= 3) {
       stream_avcap_reset_audio(c);
+      if (dual) stream_avcap_reset_audio2(c);
       g_audio_reopens++;
-      on = 0;
+      on = dual = 0;
+      g_mic_dual = 0;
       consecutive = 0;
       next_open = now_ms() - g_t0 + 500;
+      if (mx) mic_mix_reset(mx);
+    }
+    if (dual && n2 < 0 && ++consecutive2 >= 3) {
+      stream_avcap_reset_audio2(c);
+      dual = 0;
+      g_mic_dual = 0;
+      consecutive2 = 0;
+      next_open2 = now_ms() - g_t0 + 500;
+      if (mx) mic_mix_reset(mx);
+      slog("[audio] game feed beside the mic mix failed (%#x); reopening\n", n2);
     }
     pthread_mutex_unlock(&g_cap_mtx);
 
@@ -333,9 +398,23 @@ static void *audio_thread(void *arg) {
       continue;
     }
     consecutive = 0;
+    if (dual && mx) {
+      if (n2 >= 0) consecutive2 = 0;
+      mic_mix_set(mx, g_duck_db, g_mic_gain_db, g_mic_muted);
+      mic_mix_push_mix(mx, info_counter(info), pcm, n);
+      if (n2 > 0) mic_mix_push_game(mx, info_counter(info2), pcm2, n2);
+      int k;
+      while ((k = mic_mix_pull(mx, mixed, 4096)) > 0)
+        if (!g_paused) av_mux_audio(&g_mux, now_ms() - g_t0, mixed, k);
+      continue; /* during "Be right back" the feeds stay lined up; nothing goes out */
+    }
     if (g_paused) continue; /* placeholder is up: silence (filled by the video thread) */
     av_mux_audio(&g_mux, now_ms() - g_t0, pcm, n);
   }
+  pthread_mutex_lock(&g_mx_mtx);
+  g_mx = NULL;
+  pthread_mutex_unlock(&g_mx_mtx);
+  mic_mix_free(mx);
   return NULL;
 }
 
@@ -369,6 +448,8 @@ static void reset_counters(void) {
   g_placeholder_frames = 0;
   g_paused = 0;
   g_mic_unavailable = 0;
+  g_dual_unavailable = 0;
+  g_mic_dual = 0;
   g_audio_live_profile = -1;
 }
 
@@ -426,6 +507,8 @@ static void *controller(void *arg) {
     if (up) break;
     usleep(100 * 1000);
   }
+  /* open the right audio feed from the start (the mic mix when the mic is on) */
+  stream_avcap_set_audio_profile(g_mic_on ? 0u : 5u);
   pthread_mutex_lock(&g_cap_mtx);
   g_cap = stream_avcap_open(&g_cfg);
   pthread_mutex_unlock(&g_cap_mtx);
@@ -532,6 +615,19 @@ void streamer_status(streamer_status_t *s) {
   s->pauses = g_pauses;
   s->brb_manual = g_brb_manual;
   s->mic_live = g_audio_live_profile == 0;
+  s->mic_ducking = g_mic_dual;
+  pthread_mutex_lock(&g_mx_mtx);
+  if (g_mx && g_mic_dual) {
+    mic_mix_stats_t ms;
+    mic_mix_stats(g_mx, &ms);
+    s->voice = ms.voice;
+    s->mic_db = ms.mic_db;
+    s->duck_now_db = ms.duck_db;
+    s->mix_fallback = ms.fallback;
+    s->mix_cancel_db = ms.cancel_db;
+    s->mix_offset = ms.offset;
+  }
+  pthread_mutex_unlock(&g_mx_mtx);
   s->brb_reason = g_paused ? g_brb_reason : 0;
 }
 
@@ -540,4 +636,8 @@ void streamer_set_mic(int on) { g_mic_on = on ? 1 : 0; }
 void streamer_set_mic_mute(int mute) { g_mic_muted = mute ? 1 : 0; }
 int streamer_mic_muted(void) { return g_mic_muted; }
 int streamer_mic_unavailable(void) { return g_mic_unavailable; }
+void streamer_set_mic_levels(float duck_db, float mic_gain_db) {
+  g_duck_db = duck_db;
+  g_mic_gain_db = mic_gain_db;
+}
 void streamer_set_auto_brb(int on) { g_brb_auto = on ? 1 : 0; }

@@ -24,7 +24,7 @@ LDLIBS := $(PREFIX)/lib/libfaac.a -lpthread -lkernel_sys -lSceSystemService
 SRCS := main.c $(COMMON)/streamer.c $(COMMON)/stream_avcap.c $(COMMON)/log.c $(COMMON)/av_mux.c \
         $(COMMON)/flv.c $(COMMON)/rtmp.c $(COMMON)/tls.c $(COMMON)/stream_out.c $(COMMON)/aac_enc.c \
         $(COMMON)/vault.c $(COMMON)/https.c $(COMMON)/http_server.c $(COMMON)/twitch_api.c \
-        $(COMMON)/game_detect.c $(COMMON)/focus.c $(COMMON)/net_resolve.c $(CJSON)/cJSON.c
+        $(COMMON)/game_detect.c $(COMMON)/focus.c $(COMMON)/net_resolve.c $(COMMON)/mic_mix.c $(CJSON)/cJSON.c
 
 all: $(ELF)
 
