@@ -1,0 +1,89 @@
+# Builds both payloads (twitch-ng.elf and twitch-ng-nopreview.elf) with a
+# pinned ps5-payload-sdk commit.
+#
+# Why pin: the SDK's startup code holds the kernel addresses for each firmware.
+# A payload built with an SDK that doesn't list the console's firmware exits
+# before main(), with no notification. v7.7.15 was built before the SDK added
+# 14.42, so it didn't start on 14.42. To support a new firmware, move
+# SDK_COMMIT to an SDK commit that lists it and add it to FIRMWARES.
+name: build
+
+on:
+  push:
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SDK_REPO: https://github.com/ps5-payload-dev/sdk
+  SDK_COMMIT: ca939c8d983adfce23df9d58d803695452424e3b # 2026-12-27, includes 14.42
+  # Firmware ids (kernel_get_fw_version() & 0xffff0000) the build must contain
+  FIRMWARES: "0x13600000 0x14000000 0x14400000 0x14420000"
+  LLVM_CONFIG: /usr/bin/llvm-config-18
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18 meson ninja-build cmake wget
+          echo "/usr/lib/llvm-18/bin" >> "$GITHUB_PATH"
+          echo "PS5_PAYLOAD_SDK=$RUNNER_TEMP/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: Cache SDK
+        id: sdk-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/ps5-payload-sdk
+          key: ps5-payload-sdk-${{ runner.os }}-llvm18-${{ env.SDK_COMMIT }}
+
+      - name: Build SDK
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone "$SDK_REPO" "$RUNNER_TEMP/sdk-src"
+          cd "$RUNNER_TEMP/sdk-src"
+          git checkout --detach "$SDK_COMMIT"
+          make install DESTDIR="$PS5_PAYLOAD_SDK"
+          ./libcxx.sh
+
+      - name: Fetch and build dependencies
+        run: sh tools/fetch-deps.sh
+
+      - name: Build payloads
+        run: |
+          make -C twitch-ng BUILD=
+          make -C twitch-ng BUILD= PREVIEW=0
+
+      - name: Check firmware support
+        run: |
+          for elf in twitch-ng/twitch-ng.elf twitch-ng/twitch-ng-nopreview.elf; do
+            asm=$(llvm-objdump -d --no-show-raw-insn "$elf")
+            for fw in $FIRMWARES; do
+              echo "$asm" | grep -q "$fw" || { echo "::error::$elf: SDK lacks firmware $fw"; exit 1; }
+            done
+            echo "$elf: has $FIRMWARES"
+          done
+
+      - name: Collect files
+        run: |
+          mkdir dist
+          cp twitch-ng/twitch-ng.elf twitch-ng/twitch-ng-nopreview.elf dist/
+          cp common/LICENSE.faac dist/LICENSE.faac
+          cp third_party/rnnoise/COPYING dist/COPYING.rnnoise
+          (cd dist && sha256sum *.elf > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Upload payloads
+        uses: actions/upload-artifact@v7
+        with:
+          name: twitch-ng-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
