@@ -60,6 +60,10 @@ encrypted connection. You control it from your phone's browser.
     [ProsperoSunshine issue #75](https://github.com/Darkatek7/ProsperoSunshine/issues/75)). Confirmed on 4.03 (original PS5)
     with v7.7.14: 1080p60 with the mic and ducking. 1440p was refused there,
     so it falls back to 1080p.
+  - **Firmware 14.42**: starts and goes live at 1080p with the ElNino
+    jailbreak, when built with a ps5-payload-sdk from 2026-12-23 or later
+    (the CI build pins one). The v7.7.15 release was built before the SDK
+    knew 14.42, so it exits at once on 14.42 with no notification.
 - For Twitch: an account with **two-factor authentication** turned on (Twitch
   requires it to create the app in step 1 below).
 - For YouTube: a channel with live streaming enabled. The first time, YouTube
@@ -401,6 +405,15 @@ make -C twitch-ng PREVIEW=0 BUILD=1     # -> twitch-ng/twitch-ng-nopreview1.elf
 `BUILD` is added to the file name, so each build can get a new name for
 loaders that keep the first upload. `tools/fetch-deps.sh --host` also builds
 faac for your PC, which the tests in `tools/host_*.c` use.
+
+**The SDK decides which firmwares the payload starts on.** Its startup code
+holds the kernel addresses for each firmware, and a payload exits before
+`main()` on a firmware its SDK doesn't list. Build with an SDK that lists the
+firmware you need. The GitHub Actions build (`.github/workflows/build.yml`)
+pins the SDK by commit, checks both payloads for every firmware in its
+`FIRMWARES` list, and uploads them. To support a new firmware, point the
+workflow's `SDK_COMMIT` at an SDK commit that lists it and add the firmware to
+`FIRMWARES`.
 
 ### Project layout
 
