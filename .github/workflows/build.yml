@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install prerequisites
         run: |
@@ -41,7 +41,7 @@ jobs:
 
       - name: Cache SDK
         id: sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/ps5-payload-sdk
           key: ps5-payload-sdk-${{ runner.os }}-llvm18-${{ env.SDK_COMMIT }}
@@ -82,7 +82,7 @@ jobs:
           (cd dist && sha256sum *.elf > SHA256SUMS && cat SHA256SUMS)
 
       - name: Upload payloads
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: twitch-ng-${{ github.sha }}
           path: dist/
